@@ -96,8 +96,8 @@ const DAY_CN = ['一', '二', '三', '四', '五', '六', '日'];
    这种没法解释的事。现在 build_apk.py 从这里读，更新清单里的
    version/code 也由 tools/make_update_json.py 从这里读。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '0.2.1';
-const APP_CODE = 2030;
+const APP_VERSION = '0.2.2';
+const APP_CODE = 2040;
 
 /* 功能说明书的地址（2026-11-15）。
  *
@@ -133,7 +133,7 @@ const APP_CODE = 2030;
  *    'beta' 的包不许当正式清单发（code 撞号），'stable' 的包不许进测试清单
  *    （同一版号下分不清谁是谁）。
  * 🔴 这个文件在公开仓库里，改完直接提交 —— 它不是密钥，别学 BETA_KEY 那套。 */
-const APP_CHANNEL = 'stable';
+const APP_CHANNEL = 'beta';
 
 /* 测试版序号（2026-11-07 起）：同一版号下的 v1 / v2 / v3…，正式版永远是 0。
  *
@@ -142,7 +142,7 @@ const APP_CHANNEL = 'stable';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 0;
+const APP_BETA_SEQ = 1;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -435,6 +435,33 @@ for (const sheet of document.styleSheets) {
     }
   } catch (_) { /* Cross-origin stylesheets are not part of the local theme. */ }
 }
+/** 这台手机此刻是不是深色。
+ *
+ *  🔴 2026-11-30（用户：「颜色里跟随系统的选项选中后永远是浅色」）：
+ *     原来"跟随系统"直接靠 `matchMedia('(prefers-color-scheme: dark)')`。
+ *     那个媒体查询问的是 **WebView 宿主的 uiMode**，而 App 的窗口主题是
+ *     `Theme.Material.Light.NoActionBar` + `windowLightStatusBar=true`
+ *     （android/res/values/styles.xml）—— 宿主恒为 Light，于是它**永远答
+ *     "浅色"**，不管系统设置里是不是深色。这不是 CSS 写错，是问题本身就问错了人。
+ *
+ *  ⇒ 原生壳在的时候问原生（`AndroidTheme.isDark()`，它读系统的
+ *    `UI_MODE_NIGHT_MASK`，见 MainActivity.isDarkTheme）；网页版没有原生壳，
+ *    就看浏览器自己报的那份。
+ *  ⚠️ 老 APK 没有 isDark 这个接口（返回 undefined）—— 那就退回 matchMedia，
+ *    行为和以前一样，不会因为多了这一层而变差。
+ */
+function systemPrefersDark() {
+  if (window.AndroidTheme && typeof window.AndroidTheme.isDark === 'function') {
+    try {
+      const v = String(window.AndroidTheme.isDark() || '');
+      if (v === '1') return true;
+      if (v === '0') return false;
+    } catch (_) { /* 接口在但调用失败：退回浏览器那份 */ }
+  }
+  try { return window.matchMedia('(prefers-color-scheme: dark)').matches; }
+  catch (_) { return false; }
+}
+
 function applyTheme(mode) {
   const selected = THEME_MODES.includes(mode) ? mode : 'system';
   const firstUse = !THEME_MODES.includes(CFG.theme);
@@ -442,14 +469,18 @@ function applyTheme(mode) {
   if (firstUse) {
     try { store.set(KEY.settings, CFG); } catch (_) {}
   }
-  document.documentElement.dataset.theme = selected;
+  // 🔴 2026-11-30：`data-theme` 写的是**算完的结论**（dark / light），
+  //    不再是用户选的那个词。以前"跟随系统"写 `data-theme="system"`，而
+  //    app.css 里那两套变量表只认 `[data-theme="light"]` / `[data-theme="dark"]`
+  //    —— 于是 `:root[data-theme="dark"]` 那份整表永远不生效，只剩
+  //    21 处零散的 `@media (prefers-color-scheme: dark)` 硬撑，而那些又因为
+  //    宿主恒浅（见 systemPrefersDark 上面那段）一条都不匹配 ⇒ 永远是浅色。
+  //    现在 system 也先算出真假再落具体那一个，两条路从此只有一条。
+  const dark = selected === 'dark' || (selected === 'system' && systemPrefersDark());
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   for (const rule of themeMediaRules) {
-    rule.media.mediaText = selected === 'system'
-      ? '(prefers-color-scheme: dark)'
-      : (selected === 'dark' ? 'all' : 'not all');
+    rule.media.mediaText = dark ? 'all' : 'not all';
   }
-  const dark = selected === 'dark' ||
-    (selected === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
   document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
     meta.content = dark ? '#101010' : '#f7f7f7';
@@ -4742,6 +4773,16 @@ function feedbackUrl() {
  *
  *  网页版没有 WebView，点开只能跳新标签页 —— 而且新标签里用户填完，
  *  跟这个 App 一点关系都没有。那不如不出现（和 `renderPermEntry` 同一条规矩）。 */
+/** 「问题反馈」整行的显隐（2026-11-30 从标题行搬到底部卡）。
+ *
+ *  规矩一个字没变：只在**开得出 App 内窗口**的壳里出现。网页版点开只能跳
+ *  新标签页，那是另一回事 —— 与其摆一条点下去行为不同的入口，不如不摆。
+ *
+ *  🔴 搬位置不改 id（仍是 `#meFeedback`）：这里和文件顶层那条 click 绑定
+ *     都按它找，搬进那张卡只是换了 DOM 位置。
+ *  🔴 它现在是一整行 `.row`，`hidden` 由 CSS 的 `[hidden]{display:none
+ *     !important}` 兜住 —— 所以不必再管 display，写 true/false 就够。
+ */
 function renderFeedbackEntry() {
   const b = $('meFeedback');
   if (!b) return;
@@ -5863,16 +5904,30 @@ function studyTerms() {
 
 /** 考试页的学期 chip 列表 = 在读的那几个学期（和课表页共用一份筛选）。 */
 function examTerms() {
-  if (DATA && DATA.source === 'nepu') {
-    const ex = DATA.exams || {};
-    return [{id: ex.semesterId || '', label: DATA.semester || '已同步学期'}];
+  // 🔴 2026-11-30：判据从 `DATA.source === 'nepu'` 换成「本机有没有一份考试数据」。
+  //    原来只看 source，于是只要哪一次同步把 DATA 换成了非教务来源的（网页版
+  //    走的是另一条路），考试页连学期 chip 都退回成学习通那套 —— 考试数据其实
+  //    还躺在盘里，却一条都不显示。成绩没有这个毛病，因为它只看 `DATA.grades`。
+  const ex = examSnap();
+  if (ex && (ex.semesterId || (ex.exams || []).length)) {
+    return [{id: ex.semesterId || '', label: (DATA && DATA.semester) || '已同步学期'}];
   }
   return studyTerms();
 }
 
+/** 本机现在这一份「教务当前学期」的考试数据，不看它当初是从哪条路同步来的。
+ *
+ *  考试和成绩一样是落盘的（同一个 `zt.data`），登录态掉不掉都不影响它还在
+ *  本机 —— 所以「有没有得显示」只该问数据在不在，不该问这次有没有登录。 */
+function examSnap() {
+  const ex = DATA && DATA.exams;
+  if (!ex || typeof ex !== 'object') return null;
+  return ex;
+}
+
 /** 某一学期的考试数据：当前学期用同步下来的那份，其余查缓存。 */
 function examBucket(sid) {
-  const ex = (DATA && DATA.source === 'nepu' && DATA.exams) || null;
+  const ex = examSnap();
   const curId = (ex && ex.semesterId) || '';
   if (!sid || sid === curId) return ex;
   return ((DATA && DATA.examsBySem) || {})[sid] || null;
@@ -5981,6 +6036,14 @@ function renderExamView() {
   $('exHead').textContent = EX_HEAD[v] || '学习';
   renderExNav(v);
   if (v === 'cx') cxPaint();
+  // 考试（2026-11-30 修「登录掉了考试页就空了」）。
+  // 🔴 成绩一直好好的，考试却会消失 —— 差别就在这一行：成绩有 renderGrades()，
+  //    考试没有。`renderExams()` 原来只在「同步回来 / 清缓存 / 切学期 / 单取
+  //    某一学期」这四个动作里被调，**没有一个是「打开这一页」**。于是登录态一掉、
+  //    不再有同步动作，考试页就永远停在上一次重画的空白上 —— 数据明明还在
+  //    本机（`DATA.exams` 和成绩同一份 `zt.data` 落盘），屏幕上却什么都没有。
+  //    放进这里之后，切到考试页、开机、切学期都会自己重画一遍。
+  if (v === 'exam') renderExams();
   if (v === 'grade') renderGrades();
   if (v === 'credit') renderCredit();
 }
@@ -5992,7 +6055,8 @@ function setExamView(v) {
 }
 
 function renderExams() {
-  const ex = (DATA && DATA.source === 'nepu' && DATA.exams) || null;
+  // 取「本机这一份」，不再按 source 过滤（同 examSnap 的理由）。
+  const ex = examSnap();
   const curId = (ex && ex.semesterId) || '';
   const terms = examTerms();
   if (!examTerm) examTerm = curId;
@@ -6017,7 +6081,12 @@ function renderExams() {
 
   if (!has) {
     if (loading) return;
-    const bound = !!(DATA && DATA.profile && DATA.profile.studentId) || !!(DATA && DATA.source === 'nepu');
+    // 2026-11-30：判据补上「本机有没有考试数据」。登录态掉了之后
+    //   `nepuSession` 会变 false、`DATA.source` 却还是 'nepu'（落盘时写的），
+    //   两者本来就不该混着看 —— 这里问的是「这台手机上有没有绑定过」，
+    //   有成绩或考试快照都算。
+    const bound = !!(DATA && DATA.profile && DATA.profile.studentId) ||
+      !!(DATA && (DATA.source === 'nepu' || examSnap()));
     const title = $('exEmptyTitle');
     const text = $('exEmptyText');
     $('goBind3').hidden = bound;
@@ -6840,23 +6909,19 @@ function renderMe() {
   renderUpdSettingsState();
   const oldLogin = document.querySelector('#meUnbound .bindcard');
   if (oldLogin) oldLogin.hidden = true;
-  // 版本号在 HTML 里只留一个占位（「—」），真值从 APP_VERSION 来。
-  // 写死在 HTML 里的话，改版本号就会漏掉这一处。
-  // 测试版单独标出来：装的是手上这版、还是商店/群里那个正式版，
-  // 出了问题时这句是第一件要确认的事。
-  // 序号也带上（0.49.2 测试版 v2）：同一个版号下打好几版，没有序号就分不清。
-  $('meVersion').textContent = 'v' + APP_VERSION +
-    (APP_IS_BETA
-      ? ' · 测试版' + (APP_BETA_SEQ > 0 ? ' v' + APP_BETA_SEQ : '')
-      : '');
-  // 标题行那颗「后台自动」：文案跟着开关走（开着写「自动开着」）——
-  // 不写清楚的话，用户只能点进弹层才知道自己到底开没开。
+  // 版本号 2026-11-30 起不再单独占一行 —— 用户要求并进「检查更新」右边那栏
+  // （原来那栏写「自动检查已开启 · 每天一次」，已废）。真值由
+  // renderUpdSettingsState() 写，这里不再重复。那个函数在 renderMe 第一行
+  // 已经调过，所以「检查更新」那行打开就是对的。
+  // 标题行那颗「后台自动」：开关状态现在只靠颜色表达（`.autobtn.on`）——
+  // 2026-11-30 用户要求去掉「已开启 / 后台」这行文字，那个位置只留图标。
   autoRepaint();
   // 「权限」那颗半按钮：只在读得到状态的壳里出现（网页版没有系统权限这回事）。
   renderPermEntry();
-  // 「反馈」那颗药丸（2026-11-26）：和「权限」同一条规矩 —— 只在开得出
-  // App 内窗口的壳里出现。它挂在标题行，不进 renderPermEntry 那个函数，
-  // 因为两者出现条件不同（权限要读得到状态，反馈只要能开窗口）。
+  // 「反馈」那颗药丸（2026-11-26 加，2026-11-30 从标题行搬到下面那张卡）：
+  // 和「权限」同一条规矩 —— 只在开得出 App 内窗口的壳里出现。它不进
+  // renderPermEntry 那个函数，因为两者出现条件不同（权限要读得到状态，
+  // 反馈只要能开窗口）。
   renderFeedbackEntry();
   // 「设置」那行右边的灰字（2026-11-25）：写着当前选的颜色，
   // 这样不用点进去也知道现在是什么模式。真值只在 THEME_LABELS 里有一份。
@@ -9582,10 +9647,40 @@ function cxItemHtml(it, showCourse, showKind) {
     '</div></div>';
 }
 
+/** 手机上的学习通 App（2026-11-30）。
+ *
+ *  🔴 用户原话：「学习-学习通页面下的打开学习通按钮点击之后会直接打开网页版
+ *     学习通。我需要点击之后跳转到手机的学习通app，当没有app时才会打开网页。」
+ *
+ *  包名必须和 Java 侧 `NativeBridge.ALLOWED_APPS` 与 `AndroidManifest.xml`
+ *  的 `<queries>` **两处都对上**：只改一边的表现是「明明装了却说没装」或者
+ *  「点了没反应」，两边都不报错。
+ */
+const CX_PKG = 'com.chaoxing.mobile';
+
+/** 试着拉起学习通 App。起来了返回 true（调用方就不要再开网页了）。
+ *
+ *  ⚠️ 返回 false 的三种情况都要落到「开网页」，不能什么都不做：
+ *     网页版 / 老 APK（没有 hasApp 接口）、没装、装了但起不来。
+ */
+function openChaoxingApp() {
+  if (!NATIVE || !window.NativeApi) return false;
+  if (typeof NativeApi.hasApp !== 'function') return false;
+  if (NativeApi.hasApp(CX_PKG) !== '1') return false;
+  if (typeof NativeApi.openApp !== 'function') return false;
+  let r = 'fail';
+  try { r = NativeApi.openApp(CX_PKG); }
+  catch (e) { r = 'fail: ' + ((e && e.message) || e); }
+  return r === 'ok';
+}
+
 /** 点条目 → 在 App 内打开详情页。
  *
  *  ⚠️ 网页版（没有原生壳）没有 WebView，只能新开标签页 —— 那个罐子里
- *     没有学习通的 cookie，进去要重新登一次。这一点在按钮文案里说清楚。 */
+ *     没有学习通的 cookie，进去要重新登一次。这一点在按钮文案里说清楚。
+ *  ⚠️ 条目本身（某份作业 / 某场考试）仍然走 App 内 WebView，**不**试着往
+ *     学习通 App 里塞：那些是带具体 id 的详情页，塞进另一个 App 不一定认得
+ *     这个地址，而认不得的表现是「打开了学习通首页」——比开网页更糟。 */
 function cxOpenItem(el) {
   const url = el && el.dataset ? el.dataset.url : '';
   if (!url) return;
@@ -9672,12 +9767,14 @@ function cxFootHtml(withScan) {
  */
 function autoRepaint() {
   if ($('wtAutoV')) wtPaintAutoRow();
-  const v = $('meAutoV');
   const b = $('meAuto');
-  if (!v || !b) return;
+  if (!b) return;
   const a = CFG.auto || {};
   const on = !!(a.cxOn || a.wtOn);
-  v.textContent = on ? '已开启' : '后台';
+  // 2026-11-30：标题行那颗按钮的文字（原来是「已开启 / 后台」）删掉了，
+  // 用户要求「把剩下两个说明和后台运行的已开启这两个文字性描述给去掉」。
+  // ⇒ 只剩颜色能表达开没开，所以 `.on` 这一句现在是**唯一**的反馈，
+  // 不能再挂在 v 的判空后面（v 已经不存在了）。
   b.classList.toggle('on', on);
 }
 
@@ -10195,6 +10292,12 @@ function cxBind() {
   if ($('cxOpen')) $('cxOpen').addEventListener('click', () => {
     // 有原生壳就走 App 内 WebView（带着学习通登录态）；
     // 网页版没得选，只能新开标签页 —— 那边要重新登一次，所以文案分开写。
+    // 有学习通 App 就直接切过去（2026-11-30，用户要求）。
+    // 🔴 顺序是「先 App、再 App 内 WebView、最后系统浏览器」：
+    //    App 里是他自己登着的那个学习通，作业/考试都能直接看；
+    //    App 内 WebView 带着我们这边的 cookie，也要重登一次；
+    //    系统浏览器连 cookie 都没有，最差。
+    if (openChaoxingApp()) return;
     if (NATIVE && window.NativeApi && typeof NativeApi.openWeb === 'function') {
       let why = 'none';
       try { why = NativeApi.openWeb(CX_HOME, '学习通'); }
@@ -11452,55 +11555,174 @@ function storageUsage() {
   }
 }
 
-/** 「清除本机缓存」确认框的正文。有真实占用就把数摆出来 ——
+/** 「清理缓存」确认框的正文。有真实占用就把数摆出来 ——
  *  「占 52 MB，其中 48 MB 是缓存」比「会删掉课表」更能让人明白点的是哪一件事。 */
 function clearCacheTip(u) {
   if (!u) {
     return envText('只清手机里的缓存，电脑上的账号还留着。',
-      '删掉课表、成绩、一卡通、公告，账号保留');
+      '只清网页缓存，课表、成绩、账号都留着');
   }
   const cache = (Number(u.webview) || 0) + (Number(u.cache) || 0);
   const apk = Number(u.apk) || 0;
   const all = Number(u.total) || (Number(u.data) || 0) + apk;
-  const tail = envText('电脑上的账号还留着。', '账号还留着，不用重新绑定。');
   if (cache < 1024 * 1024) {
-    return '现在占 ' + fmtBytes(all) + '，没什么可清的。清掉课表、成绩这些缓存后，' +
-      '下次进来会重新同步。' + tail;
+    return '现在占 ' + fmtBytes(all) + '，没什么可清的。\n\n' +
+      '课表、成绩、账号都不动。';
   }
   return '现在占 ' + fmtBytes(all) + '，其中 ' + fmtBytes(cache) +
-    ' 是网页图片和脚本，能重新下回来。\n\n清掉会腾出空间，只是下次打开慢一点。' + tail;
+    ' 是网页图片和脚本，能重新下回来。\n\n清掉会腾出空间，只是下次打开慢一点。' +
+    '课表、成绩、账号都不动。';
 }
 
-/** 清本机缓存。
+/* ---------------- 清理缓存 / 清理数据（2026-11-30 拆成两颗） ----------------
  *
- *  2026-11-10 晚（第三版）从「我的」第一屏搬进「关于本项目」弹层最底下。
- *  用户原话：「别把清理本机缓存和反馈放到一块了，清理本机缓存平常很少用，
- *  你放深一些」。搬不是删：课表错乱、页面样式没更新时，它还是唯一的路。
+ * 🔴 用户原话：「清除手机缓存这个按钮进行修改，改为两个按钮，一个为清理缓存
+ *    （只清理网页缓存，课表成绩登录都留着），一个为清理数据（删除课表，成绩，
+ *    和账号，恢复干净的状态）」。
+ *
+ * 为什么要拆：原来那一颗叫「清除本机缓存」，做的事却是 clearLocalCaches()
+ * 加 Android.clearWebCache() —— 一边删课表成绩（要重新同步），一边只清磁盘
+ * 资源。两种完全不同的后果塞在一个名字里，用户点之前无法预判，点完发现
+ * 「课表没了」也没处说理。
+ *
+ * 现在的分工，按「能不能撤回来」划：
+ *   · **清理缓存**：只动 WebView 在磁盘上的资源（图片/脚本/字体）+ localStorage
+ *     里那几块**可再取回**的副本？—— 不。清缓存**只清磁盘**，
+ *     zt.data（课表/成绩/考试）、账号、cookie 一样都不碰。
+ *     代价只有「下次打开学校页面慢一点」，没有任何东西需要重新登录或重新同步。
+ *   · **清理数据**：不可撤销。课表、成绩、考试、一卡通、公告、账号全没，
+ *     回到刚装好的样子。要走完 clearLocalCaches() 再叠上退出登录那几个接口，
+ *     而且必须**先停后台取数**，否则清完几秒又被写回来。
+ *
+ * 🔴 清数据不能手抄 clearLocalCaches() 的删除语句（0.7.0 加缓存键时抄漏过），
+ *    必须调它，再补它**不管**的那部分（登录态 / cookie / 内存里的界面状态）。
  */
-async function clearCacheAsk() {
-  // 同上：confirm() 在 WebView 里不弹框，换成自绘的
-  // 标题和按钮同名（按钮是「清除本机缓存」）。差一个字会让人怀疑
-  // 点的是不是同一件事 —— 而这两个按钮就在同一页上下两行。
-  const ok = await askConfirm('清除本机缓存', clearCacheTip(storageUsage()), '清除');
+
+/** 清理缓存：只清 WebView 磁盘上的资源缓存。
+ *
+ *  不动 zt.data、不动 cookie、不动 localStorage 里的任何键 ——
+ *  所以课表、成绩、考试、登录态原样留着，下次打开只是要重新下资源。
+ *  这是**可撤销**的那一边（撤销 = 重新下回来），所以可以摆在这一层。
+ */
+async function clearCacheOnly() {
+  const ok = await askConfirm('清理缓存', clearCacheTip(storageUsage()), '清理');
   if (!ok) return;
-  // 🔴 必须走 clearLocalCaches()，不能在这儿手抄一遍删除语句 ——
-  //    0.7.0 加了三个缓存键，抄漏了按钮就名不副实（清完一卡通还是旧的）。
-  //    这里**不清登录状态**：清缓存不该逼人重新输密码。
-  clearLocalCaches();
-  // 0.43.0：再清磁盘上那几十 MB。以前这里只删 localStorage（几十 KB），
-  // 用户点完「清除缓存」到系统设置里一看，占用一点没变 —— 按钮名不副实。
-  // 不动 cookie / localStorage，所以不会掉登录，只是下次打开学校页面要重下资源。
   let freed = false;
   try {
     if (window.Android && typeof Android.clearWebCache === 'function') {
       Android.clearWebCache();
       freed = true;
     }
-  } catch (e) { /* 清不掉就说没清缓存，别谎报 */ }
-  toast(freed ? '已清除，空间会在几秒后释放' : '已清除，下次进来会重新同步');
+  } catch (e) { /* 清不掉就说没清，别谎报 */ }
+  // 顺带把「本机还占多少」重新量一遍，免得下一次打开弹层还报旧数
+  toast(freed ? '已清理，空间会在几秒后释放' : '已清理，下次打开会重新下载',
+    freed ? 2600 : 3000);
 }
 
-$('goBind').addEventListener('click', doNepuLogin);
+/** 清理数据：删课表、成绩、考试、账号，回到干净状态。
+ *
+ *  这是**不可撤销**的那一边，所以文案里必须逐项写清会没掉什么
+ *  （只说「清理数据」等于什么都没说 —— 用户是拿它和上面那颗区分才点下来的）。
+ *
+ *  🔴 顺序有讲究：
+ *    ① 先 cancelPrefetch()（在 clearLocalCaches 里也会调，但这里更早一步，
+ *       因为下面还要连打几次网络，中间不能让补取把数据写回来）；
+ *    ② 退出学习通 / 教务 / 门户 / 慧生活 / 趣智 —— 服务端那边也要断，
+ *       只在本地删 key 的话，下次打开又会「自动登录成功」，等于没清；
+ *    ③ 再 clearLocalCaches()（它自己会 cancelPrefetch + CACHE_GEN += 1，
+ *       以及在飞请求回来时作废，见 CACHE_GEN 注释）；
+ *    ④ 最后清 cookie 与内存里的界面状态。
+ */
+async function clearDataAsk() {
+  const ok = await askConfirm('清理数据',
+    '课表、成绩、考试、一卡通、公告与全部账号都会删掉，回到刚装好的状态。\n\n'
+    + '这个操作不能撤销，需要重新登录/绑定。',
+    '清理', true);
+  if (!ok) return;
+
+  // ① 先停补取，别让在飞的请求把刚删的写回来
+  cancelPrefetch();
+
+  // ② 服务端登出。全部 try/catch：网络断了也要能在本地清干净
+  //    （用户点的是「清理数据」，不是「测试网络」）。
+  try { await api('/api/cx/logout', {}); } catch (e) {}
+  try { await api('/api/unbind', {}); } catch (e) {}
+  try { await api('/api/portal/logout', {}); } catch (e) {}
+  try { await api('/api/water/logout', {}); } catch (e) {}
+  try { await api('/api/qzxy/logout', {}); } catch (e) {}
+
+  // ③ 本地数据（课表/成绩/考试/一卡通/公告/宿舍电费…）
+  clearLocalCaches();
+
+  // ④ 登录态：本地内存里的那几套标志位，一个一个按各自的规矩清
+  //    （不直接函数调用 cxDisconnect/wtLogout/qzLogout —— 它们会弹自己的
+  //     确认框，而用户已经在上面的框里答过一次了）。
+  nepuSession = false;
+  CX.state = 'none'; CX.user = ''; CX.data = null; CX.scan = null;
+  CX.age = -1; CX.saved = false; CX.canRelink = false;
+  CX.mail = { state: '', list: [], unread: 0, age: -1, err: '', kind: '', at: 0, open: -1 };
+  cxStopPoll();
+
+  WT.key = ''; WT.loginKind = '';
+  WT.bal = null; WT.balErr = ''; WT.devs = []; WT.devErr = ''; WT.loadedAt = 0;
+  WT.expired = false;
+  WT.score = null; WT.scoreErr = '';
+  WT.missions = []; WT.missionErr = ''; WT.missionSkipped = 0;
+  WT.daily = null; WT.lanes = null; WT.laneErr = {};
+  WT.run = {}; WT.running = false; WT.cur = '';
+  WT.bills = []; WT.billErr = ''; WT.billsPage = 0; WT.billsMore = false;
+  WT.billsLoaded = false;
+  WT.accounts = { device: null, score: null };
+  WT.live = null; store.del(WT_LIVE_KEY);
+  wtLiveStopPoll();
+  WT.last = null;
+  clearInterval(WT.timer); WT.timer = 0; WT.cd = 0;
+  wtPaintLive(); wtPaintLast(); wtShowOff();
+
+  qzLiveStop();
+  QZ_UI.linked = false; QZ_UI.devs = []; QZ_UI.bal = null;
+  QZ_UI.code = null; QZ_UI.codePending = null; QZ_UI.bills = [];
+
+  CAMPUS.state = 'none'; CAMPUS.user = ''; CAMPUS.open = false;
+  CAMPUS.saved = false; CAMPUS.savedUser = '';
+
+  // 学期起始日也要清：原来写在「解绑」里（CFG.startDate=''）。清理数据
+  // 比解绑更彻底，留着它会让课表算出一个凭空的周次。
+  CFG.startDate = '';
+  store.set(KEY.settings, CFG);
+
+  // ⑤ 磁盘资源 + cookie。cookie 不清的话，App 内 WebView 打开学校页面
+  //    还是登录着的 —— 那就不是「干净的状态」了。
+  try { if (window.Android && typeof Android.clearWebCache === 'function') Android.clearWebCache(); } catch (e) {}
+  try { if (window.Android && typeof Android.clearCookies === 'function') Android.clearCookies(); } catch (e) {}
+  try { if (window.Android && typeof Android.cxClearCookies === 'function') Android.cxClearCookies(); } catch (e) {}
+
+  // ⑥ 重画所有受影响的界面
+  probeBound();
+  renderAccounts();
+  renderQzxy();
+  renderCampus();
+  toast('已清理，回到干净状态', 2600);
+}
+
+// 老入口保留成别名：五套外部判据里可能还按 clearCacheAsk 找它。
+// ⚠️ 它现在**只**清缓存（不删课表成绩），语义已经和目标一致 ——
+//    真删数据的那颗叫 clearDataAsk，两者别写反。
+const clearCacheAsk = clearCacheOnly;
+
+// 课表页空态的「登录」按钮（2026-11-30 用户）：
+//   「未登录状态下首页课表点击登录会直接打开vpn登录的web网页，登录成功之后
+//    关闭还会显示在空课表页。我需要点击课表页的登录后会自动跳转到我的账号
+//    管理页然后拉起web登录页面。」
+// 🔴 原来这一颗直接 doNepuLogin()：登录页盖在课表页上，登完回来人还在那张
+//    空课表上，看不出「刚才那一下到底连上没有」。先切到账号管理页再拉登录，
+//    回来就落在「东油教务 已连接」那一行，状态是能看见的。
+//    这套顺序公告 sheet 里的登录按钮早就这么写了（见 2461 行附近），
+//    这里只是把同一套搬到课表空态上。
+$('goBind').addEventListener('click', () => {
+  switchTab('accounts');
+  doNepuLogin();
+});
 $('goBind2').addEventListener('click', () => switchTab('accounts'));
 $('goBind3').addEventListener('click', () => switchTab('accounts'));
 $('goBind4').addEventListener('click', () => switchTab('me'));
@@ -11749,16 +11971,23 @@ function aboutHtml(state) {
     + aboutContactHtml(st.contact)
     // 2026-11-25：这里原来有一行「参考的项目 N 个」，点开是二级页面。
     // 用户要求把那一屏连同「查看项目」「在 GitHub 打开」两颗按钮一起删掉，
-    // 所以整行没了 —— 关于页现在只有这一屏，滚到底就是「清除本机缓存」。
+    // 所以整行没了 —— 关于页现在只有这一屏，滚到底就是清理缓存 / 清理数据。
     // 2026-11-10 晚（第三版）：「清除本机缓存」搬到这里 —— 用户原话
     // 「清理本机缓存平常很少用，你放深一些」。现在要两步才点得到
     // （我的 → 关于本项目 → 最底下），配得上「一年点不了两次」这个频率。
-    // 🔴 比匿名上报还深一格：上报关掉只是不发数据，可逆；清缓存不可撤销 ——
+    // 🔴 比匿名上报还深一格：上报关掉只是不发数据，可逆；清理数据不可撤销 ——
     //    课表、成绩、一卡通都得重下一次，校园网还可能得重新登录。
-    // 🔴 id 仍然是 btnClearCache：五套判据按这个 id 找它，
-    //    改了 id 那几条会静默变成「找不到就跳过」。
+    // 🔴 2026-11-30（用户要求）：一颗拆成两颗 ——
+    //    「一个为清理缓存（只清理网页缓存，课表成绩登录都留着），
+    //      一个为清理数据（删除课表，成绩，和账号，恢复干净的状态）」。
+    //    顺序就是轻重顺序：清理缓存在前（轻、可撤销），清理数据在后（重、不可撤销）。
+    //    两颗都用 `.ab-more-b`，靠 `.danger` 把后者标红 —— 不能靠位置让人猜。
+    // 🔴 id 仍然保留 btnClearCache：五套判据按这个 id 找它，
+    //    改了 id 那几条会静默变成「找不到就跳过」。它现在绑的是**清理缓存**
+    //    （那颗以前就叫这个名，语义没变）；新那颗叫 btnClearData。
     + '<div class="ab-more">'
-    + '<button class="ab-more-b" id="btnClearCache">清除本机缓存</button>'
+    + '<button class="ab-more-b" id="btnClearCache">清理缓存</button>'
+    + '<button class="ab-more-b danger" id="btnClearData">清理数据</button>'
     + '</div>';
 }
 
@@ -11815,10 +12044,13 @@ function aboutBind() {
   }
   // 2026-11-25：这里原来绑着「进 / 出参考的项目二级页面」两颗按钮（#abRefs
   // 和 #abBack）。那一屏已经删了，绑定的节点不存在，所以一并去掉。
-  // 「清除本机缓存」现在住在这一层（2026-11-10 第三版）。它每次重画都是新节点，
-  // 所以只能在这里绑 —— 写成文件顶层的 $('btnClearCache') 会在第一屏找不到它。
+  // 清理缓存 / 清理数据现在住在这一层（2026-11-30 拆成两颗）。它们每次重画
+  // 都是新节点，所以只能在这里绑 —— 写成文件顶层的 $('btnClearCache')
+  // 会在第一屏找不到它。
   const cc = $('btnClearCache');
-  if (cc) cc.addEventListener('click', clearCacheAsk);
+  if (cc) cc.addEventListener('click', clearCacheOnly);
+  const cd = $('btnClearData');
+  if (cd) cd.addEventListener('click', clearDataAsk);
 
 }
 
@@ -11900,16 +12132,29 @@ function starAskOnce() {
 }
 
 /* 更新设置从版本行下方进入：自动开关、检查频率和手动检查都放在同一张 sheet。 */
+/** 「检查更新」右边那栏的字（2026-11-30 改）。
+ *
+ *  原来写的是「自动检查已开启 · 每天一次 / 已关闭」+ 通道。用户要求：
+ *  「在检查更新右侧的解释栏那里标版本号，不再使用原来的（自动检查已开启 ·
+ *  每次打开等）」⇒ 这里现在只写版本号。
+ *
+ *  🔴 自动检查的状态没有丢，它只是搬到了**该待的地方**：弹层里那颗开关的
+ *     位置就写着它。站在这一行上的人想知道的是「我手上是哪个版本」——
+ *     出问题时第一件要确认的事，而不是后台多久轮询一次。
+ *  🔴 测试版和序号仍然带着（0.2.2 · 测试版 v2）：同一个版号下打好几版，
+ *     没有序号就分不清；装的是测试包却以为自己在正式版上，是最容易误会的
+ *     一种状态。这一段逻辑原样保留，只是从 `#meVersion` 挪到了这里。
+ *  🔴 函数名和 id 都没改：`renderUpdSettingsState` / `#meUpdLast` 是外部
+ *     判据和弹层刷新共同依赖的锚点（openUpdSettingsSheet 每次切状态都调
+ *     这个函数重画）。
+ */
 function renderUpdSettingsState() {
   const last = $('meUpdLast');
   if (!last) return;
-  last.textContent = CFG.updOn
-    ? '自动检查已开启 · ' + (UPD_FREQ_CN[CFG.updFreq] || UPD_FREQ_CN.daily)
-    : '自动检查已关闭';
-  // 测试通道不是「自动检查」的一部分，是另一个维度（查哪一份清单）。
-  // 开着自动检查却不知道自己在测试通道上，是最容易误会的一种状态 ——
-  // 前一天还好好的，今天多了个奇怪的新界面。
-  if (updChannel() === 'beta') last.textContent += ' · 测试通道';
+  last.textContent = 'v' + APP_VERSION +
+    (APP_IS_BETA
+      ? ' · 测试版' + (APP_BETA_SEQ > 0 ? ' v' + APP_BETA_SEQ : '')
+      : '');
 }
 
 /* 「更新通道」那一段（2026-11-29 加，2026-11-30 改成暗门）。

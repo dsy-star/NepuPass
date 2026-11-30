@@ -918,7 +918,12 @@ public class NativeBridge {
      */
     private static final String[] ALLOWED_APPS = {
             "com.cloudora.android",
-            "com.water.widget"
+            "com.water.widget",
+            // 学习通（2026-11-30）。用户：「点了打开学习通直接开网页版，我要跳到
+            // 手机上的学习通 app，没装才开网页」。两边一起改：
+            // AndroidManifest 的 <queries> 里也有这一行，缺了它
+            // getLaunchIntentForPackage 一律回 null ⇒ 装了就报「没装」。
+            "com.chaoxing.mobile"
     };
 
     private static boolean allowedApp(String pkg) {

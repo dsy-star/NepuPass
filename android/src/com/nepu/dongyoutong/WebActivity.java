@@ -478,6 +478,21 @@ public class WebActivity extends Activity {
     private boolean sideToastShown = false;
     /** 电脑版模式：桌面 UA + 桌面排版，**不跑 `FIT_JS`**（理由见 `applyMode`）。 */
     private boolean desktopMode = false;
+    /** 这一页要不要「整页塞进屏幕」（2026-11-30）。
+     *
+     *  🔴 用户原话：「学习-学习通进行预览打开网页版时页面无法对当前屏幕大小
+     *     进行适配」。学习通那几页（mooc2-ans / 课程首页）**没有 viewport meta**，
+     *     WebView 按 980 排版 ⇒ 手机上看到的是「放大后的桌面版」，右边还要滑。
+     *
+     *  🔴 为什么只给学习通开 overview，不像 2026-10-29 那样全开：
+     *     那次全开的教训（见 applyMode 那段长注释）是「overview 0.49 × FIT_JS 0.38
+     *     = 字 2.4dp」—— 但那是**两个缩放同时生效**才叠乘。现在 `FIT_JS` 第一道
+     *     守卫就是「浏览器已经缩过（visualViewport.scale ≠ 1）就别再动」，
+     *     所以 overview 缩过之后 FIT_JS 会自己让路，不会叠。
+     *     教务那边要的是「原大 + 左右滑」（它 1260 宽的表格整页缩下去没法看），
+     *     所以仍然保持 overview=false。
+     */
+    private boolean overviewFit = false;
     /** 进这个窗口时的手机 UA。切回手机版要用**它**，不能拿当前 UA 去改
      *  —— 那样来回切几次，UA 后面会叠一长串版本标记。 */
     private String mobileUA = "";
@@ -671,6 +686,9 @@ public class WebActivity extends Activity {
         // 🔴 不能只靠上面那个 `warn`：生态里凡是 warn=true 的地址都会吃电脑版
         //    UA，而反馈表是**公开页**（进去时 JS 传 warn=false），可它同样不想
         //    被当成办事系统排版。两件事分开判，理由见 isFormSite。
+        // 学习通走「整页装进屏幕」（见 `overviewFit` 那段）。必须在 applyMode
+        // 之前定下来 —— applyMode 会读它设 setLoadWithOverviewMode。
+        overviewFit = isChaoxing(url);
         applyMode(isFormSite(url) || saved == 1 || (saved == -1 && warn && !isChaoxing(url)), false);
 
         // 🔴 顺序不能反：先开、再灌。反了的话 setCookie 静默丢弃，
@@ -947,7 +965,15 @@ public class WebActivity extends Activity {
             //    页面按 980 排版，右边超出屏幕的部分**左右滑**看。
             //    代价是要滑，但「要滑」比「看不清」好 —— 看不清是没法用的。
             //    再配合下面的双指缩放，用户想放大自己捏。
-            st.setLoadWithOverviewMode(false);
+            //
+            // 🔴 2026-11-30：**学习通例外**（`overviewFit`）。教务那张 1260 宽的
+            //    表格需要「原大 + 左右滑」，学习通那几页反过来 —— 它是「整页
+            //    装进屏幕才看得懂」的阅读型页面，980 排版不缩的话手机上要横着
+            //    拖才能看完一行。用户原话：「学习通预览打开网页版时页面无法对
+            //    当前屏幕大小进行适配」。
+            //    不会和 `FIT_JS` 叠乘：那边第一道守卫是「浏览器已经缩过就别再动」，
+            //    overview 缩过之后 `visualViewport.scale ≠ 1`，它会自己让路。
+            st.setLoadWithOverviewMode(!desktop && overviewFit);
             // 双指缩放：这类桌面页塞进手机，无论怎么定初始缩放都有人嫌大嫌小。
             // 与其猜，不如把决定权交出去。`setDisplayZoomControls(false)` 是
             // 去掉老安卓那个 +/− 浮动按钮 —— 它挡内容，而且双指本来就够用。

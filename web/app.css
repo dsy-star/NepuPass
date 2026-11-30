@@ -2158,6 +2158,27 @@ body::after {
   font-size: 12px; line-height: 1.6; color: var(--sub);
 }
 
+/* ---- 「关于」最底下那两颗：清理缓存 / 清理数据（2026-11-30）----
+   🔴 原来这一块没有样式（`#btnClearCache` 一直用浏览器默认按钮长相），
+      一颗时还不算显眼；拆成两颗之后，默认长相会让「清理数据」看起来和
+      「清理缓存」一模一样 —— 而它们的后果天差地别。
+   竖排、整行、描边：这是**次要动作**的样子（和 .due-go 同一套语言），
+      不是通栏主按钮。两颗之间留 8px，靠颜色而不是位置区分轻重：
+      后者用 --danger 描边 + 红字，前者保持中性。
+   🔴 顺序固定：可撤销的在上、不可撤销的在下 —— 手指从上往下滑，
+      先撞到的那颗必须是轻的那颗。 */
+.ab-more { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.ab-more-b {
+  width: 100%; height: 44px; padding: 0 14px;
+  border: 1px solid var(--line-strong); border-radius: var(--r-ctl);
+  background: transparent; color: var(--text);
+  font-family: inherit; font-size: 14px; font-weight: 500;
+  transition: background .12s var(--ease-soft);
+}
+.ab-more-b:active { background: var(--active); }
+.ab-more-b.danger { border-color: rgba(215, 0, 21, .32); color: var(--danger); }
+.ab-more-b.danger:active { background: rgba(215, 0, 21, .08); }
+
 /* ---------------- 气泡菜单 / 气泡确认（0.44.0） ----------------
    用户 2026-11-03：「饮水机右侧那三个点，点击后不要在底部出现弹窗，
    改成 popconfirm 这种气泡确认框」。
@@ -5388,15 +5409,26 @@ body::after {
 .helpbtn span { font-size: 13px; font-weight: 600; letter-spacing: -.1px; }
 .helpbtn:active { background: var(--line); color: var(--text); }
 
-/* 「我的」标题行现在是三颗药丸（说明 / 后台 / 反馈，2026-11-26 加第三颗）。
-   360 屏上量一遍：标题「我的」+ 3 颗 + 2 个 8px 缝 ≈ 372，**差一点挤掉标题的最后
-   一个字**（.helpbtn 的注释里写着同样的坑，那次是四字标签）。
-   所以窄屏时在这条轴上收一点点：内边距 10→8、图标 15→14、缝 8→6。
-   🔴 只动 `.meacts` 里的，不动 `.helpbtn` 本体 —— 别处没有第二排药丸，
-      但也别让一条全局规则为了这一处变窄。 */
+/* 2026-11-30：标题行这两颗只剩图标，不再带文字（用户：「把剩下两个说明和
+   后台运行的已开启这两个文字性描述给去掉」）。
+   🔴 没有文字就不该留左右内边距 —— 原来那套 `0 12px 0 10px` 撑出来的是一颗
+      「空药丸」，图标会飘在偏右的位置。收成 32×32 的方块、图标居中，
+      两颗大小一致、间距一致。
+   🔴 只覆盖 `.meacts` 里的实例，不动 `.helpbtn` / `.autobtn` 本体 ——
+      这两个类在别处（说明弹层入口、慧生活）还带文字在用。
+   🔴 后台开没开现在**只能**靠颜色看（`.autobtn.on` 变强调色），所以下面
+      `.autobtn.on` 那条规则从「锦上添花」变成了唯一的反馈，别删。 */
+.meacts .helpbtn,
+.meacts .autobtn {
+  width: 32px; height: 32px; padding: 0;
+  justify-content: center; gap: 0;
+}
+
+/* 「我的」标题行（2026-11-26 曾有三颗药丸，2026-11-30 反馈搬去了下面那张卡）。
+   窄屏那条留着收一点缝：万一以后再加一颗，这里已经收过一次了。 */
 @media (max-width: 380px) {
   .meacts { gap: 6px; }
-  .meacts .helpbtn, .meacts .autobtn { padding: 0 9px 0 8px; }
+  .meacts .helpbtn, .meacts .autobtn { padding: 0; }
   .meacts .helpbtn svg, .meacts .autobtn svg { width: 14px; height: 14px; }
 }
 

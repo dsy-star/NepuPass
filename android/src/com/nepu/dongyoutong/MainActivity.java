@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
      * build_apk.py 校验 DongYouTong/ 版本标识与网页版本一致。
      *    改版本号时这里必须同步更新。
      */
-    public static final String UA_TAG = " DongYouTong/0.2.1";
+    public static final String UA_TAG = " DongYouTong/0.2.2-beta1";
 
     private WebView web;
     private ThemeBridge themeBridge;
@@ -422,6 +422,27 @@ public class MainActivity extends Activity {
                 applySystemBars();
                 if (web != null) web.setBackgroundColor(bgColor());
             });
+        }
+
+        /** 「这台手机此刻是不是深色」。返回 "1" / "0"。
+         *
+         *  🔴 为什么非要这个接口（2026-11-30 用户：「颜色里跟随系统的选项选中后
+         *     永远是浅色」）：
+         *     网页那边判断深浅色靠 `prefers-color-scheme` 媒体查询，而这个媒体
+         *     查询跟着 **WebView 宿主的 uiMode** 走。我们的主题是
+         *     `Theme.Material.Light.NoActionBar`（见 res/values/styles.xml），
+         *     `windowLightStatusBar=true` —— 于是 App 的 uiMode **恒为 Light**，
+         *     不管系统设置里是不是深色，媒体查询都答"light"。
+         *     网页侧再怎么改 mediaText 都没用：它问的那个问题本身就答错了。
+         *     ⇒ 这里把原生真正看到的那份答案交出去（isDarkTheme 会读系统的
+         *       `UI_MODE_NIGHT_MASK`，见上面），网页侧据此显式落 dark / light，
+         *       不再依赖媒体查询。
+         *  🔴 返回字符串不返回 boolean：网页要能分清"没这个接口"和"是浅色"
+         *     （老 APK / 网页版），undefined 和 false 混在一起，调用方只能猜。
+         */
+        @android.webkit.JavascriptInterface
+        public String isDark() {
+            try { return isDarkTheme() ? "1" : "0"; } catch (Throwable t) { return "0"; }
         }
     }
 

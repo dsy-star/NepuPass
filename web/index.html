@@ -1000,31 +1000,26 @@
            header 里，`justify-content: space-between` 会把中间那颗甩到正中
            —— 三颗按钮变成「左 / 中 / 右」。包一层让它们整组靠右。
            这一页一屏仍然只剩十几 px，所以入口只能挂在标题行（不占行高）。 -->
+      <!-- 2026-11-30：标题行只留图标（用户原话：「把剩下两个说明和后台运行的
+           已开启这两个文字性描述给去掉」「反馈单独移到下方改为问题反馈单独的
+           选项」）。
+           🔴 去掉的是**文字**，不是按钮：说明和后台仍然要能点进去。没有文字就
+              不需要左右内边距，两颗都收成 32×32 的方块（见 app.css 里
+              `.meacts .helpbtn` 那条）。
+           🔴 后台开没开现在只能靠颜色看（`.autobtn.on` 是强调色）。原来的
+              「已开启 / 后台」两个词一直很别扭：关着的时候写「后台」像是在说
+              「这里是后台」，而不是「还没开」。
+           🔴 「反馈」搬到下面那张卡做成一整行（见 `.about` 里的 #meFeedback）：
+              它原来挤在这里的理由是「这一页一屏只剩十几 px，插不了整行」，
+              而本轮删掉了「版本」那一行（并进「检查更新」），正好腾出这一行
+              —— 净增 0 行，一屏高度没变。 -->
       <div class="meacts">
         <button class="helpbtn" id="meHelp" aria-label="使用说明">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.7 9.3a2.4 2.4 0 1 1 3.3 2.2c-.7.3-1 .8-1 1.6v.4"/><path d="M12 17v.1"/></svg>
-        <span>说明</span>
-      </button>
-      <button class="ghost-btn autobtn" id="meAuto" aria-label="后台运行">
-        <svg viewBox="0 0 24 24"><path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="8.5"/></svg>
-        <span id="meAutoV">后台</span>
-      </button>
-      <!-- 2026-11-26：「问题反馈」（用户：「你在我的页添加一个问题反馈按钮，
-           打开后使用webview打开这个页面」）。
-           🔴 为什么挂在标题行、不进下面那张卡：这一页一屏只剩十几 px
-              （见 `#page-me` 上面那段与 `.about` 的注释），任何新增整行
-              （44px）都会把「关于本项目」顶出屏幕。标题行右侧本来就是
-              这一页唯一的空位，挂一颗 32px 药丸零成本 —— 和「说明」
-              「后台」同一套 `.helpbtn`。
-           🔴 为什么不并进「关于本项目」弹层：用户 2026-11-10 说过「反馈
-              明显一些」。藏进弹层等于又回到他一眼找不到的地方。
-           🔴 它只在**装成 App 的这台手机**上出现：网页版没有 App 内
-              WebView，点开只能跳新标签页，那是另一回事。由 app.js 的
-              renderFeedbackEntry() 控制 hidden。 -->
-      <button class="helpbtn" id="meFeedback" aria-label="问题反馈" hidden>
-        <svg viewBox="0 0 24 24"><path d="M20.5 11.8a7.9 7.9 0 0 1-8.4 7.9 8.6 8.6 0 0 1-1.9-.3L4.2 21l1.3-4.4a7.6 7.6 0 0 1-1-3.9 7.9 7.9 0 0 1 8-7.8 7.9 7.9 0 0 1 8 7.2z"/><path d="M9.6 10.4a2.3 2.3 0 1 1 3.1 2.1c-.7.3-1 .8-1 1.5v.3"/><path d="M11.7 17v.1"/></svg>
-        <span>反馈</span>
-      </button>
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.7 9.3a2.4 2.4 0 1 1 3.3 2.2c-.7.3-1 .8-1 1.6v.4"/><path d="M12 17v.1"/></svg>
+        </button>
+        <button class="ghost-btn autobtn" id="meAuto" aria-label="后台运行">
+          <svg viewBox="0 0 24 24"><path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="8.5"/></svg>
+        </button>
       </div>
     </header>
 
@@ -1281,14 +1276,37 @@
             <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
           </span>
         </button>
-        <div class="row">
-          <span class="k">版本</span>
-          <span class="rowend"><span class="v muted" id="meVersion">0.0.3</span></span>
-        </div>
+        <!-- 2026-11-30：原来这里是「设置 / 版本 / 检查更新」三行，用户要求
+             「把版本和检查更新两个进行合并，不要版本这一行了，在检查更新右侧的
+             解释栏那里标版本号，不再使用原来的（自动检查已开启 · 每次打开等）」。
+             ⇒ 「版本」整行删掉（省下 44px，正好给下面新加的「问题反馈」），
+               版本号挪到「检查更新」右边那栏（`#meUpdLast`，真值见 app.js 的
+               renderUpdSettingsState）。
+             🔴 那一栏原来写的是「自动检查已开启 · 每天一次」。那句话删掉不是
+                因为不重要，是因为它**只在弹层里有用** —— 弹层里就有这个开关，
+                站在这一行上问「自动检查开了没」的人，点一下就看到答案了；
+                而版本号是站在这里唯一想知道的（出问题时第一件要确认的事）。
+             🔴 `id="meUpdLast"` 一个字没改：外部判据按这个 id 找它。 -->
         <button class="row tap upd-entry" id="meUpd" type="button">
           <span class="k">检查更新</span>
           <span class="rowend">
-            <span class="v muted" id="meUpdLast">自动检查已开启 · 每天一次</span>
+            <span class="v muted" id="meUpdLast">v0.0.3</span>
+            <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+          </span>
+        </button>
+        <!-- 2026-11-30：用户「我的页顶部反馈单独移到下方改为『问题反馈』单独的
+             选项」。
+             ⇒ 从标题行那颗 32px 药丸（`#meFeedback`）搬到这里，占一整行。
+             🔴 id 仍然是 `meFeedback`：renderFeedbackEntry() 和
+                openFeedback 的绑定都按它找，搬位置不改名。
+             🔴 只在**装成 App 的这台手机**上出现（网页版没有 App 内 WebView，
+                点开只能跳新标签页，那是另一回事），由 renderFeedbackEntry()
+                控制 hidden —— 和「权限」同一套规矩。
+             🔴 它上面正好是「检查更新」、下面是「权限 / 关于本项目」：这三条都是
+                「有事才点」的低频入口，凑在一张卡的后半段，不跟账号信息抢位置。 -->
+        <button class="row tap" id="meFeedback" type="button" hidden>
+          <span class="k">问题反馈</span>
+          <span class="rowend">
             <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
           </span>
         </button>

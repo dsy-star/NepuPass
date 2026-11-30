@@ -81,6 +81,9 @@
     <queries>
         <package android:name="com.cloudora.android" />
         <package android:name="com.water.widget" />
+        <!-- 学习通（2026-11-30）。「打开学习通」要拉起 App、没装才开网页，
+             所以必须能看见它。⚠️ 与 NativeBridge.ALLOWED_APPS 同步改。 -->
+        <package android:name="com.chaoxing.mobile" />
 
         <!-- 🔴 0.52.0：跳「自启动 / 省电策略」那一页要用的厂商包。
              Android 11（API 30）起有**包可见性**：不在 <queries> 里声明，
