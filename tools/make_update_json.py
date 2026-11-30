@@ -271,8 +271,12 @@ def main():
     print("CODE=%d" % code)
     print("TAG=%s" % tag)
     print("APK=%s" % name)
-    print("OUT=%s" % out)
-    print("NOTES=%s" % (out / "notes.md"))
+    # 🔴 用 as_posix() 而不是 str()（2026-11-30 撞过）：Windows 上
+    #    `Path("pub") / "beta"` 拼出来是 `pub\beta`，CI 里 `eval` 成 bash 变量时
+    #    反斜杠被吃掉，变成 `pubbeta` —— 下一步 `cp -r "$OUT"/.` 就报
+    #    "cannot stat 'pubbeta/.'"。KEY=VALUE 这一组是给 shell 吃的，只能是正斜杠。
+    print("OUT=%s" % out.as_posix())
+    print("NOTES=%s" % (out / "notes.md").as_posix())
 
 if __name__ == "__main__":
     main()
