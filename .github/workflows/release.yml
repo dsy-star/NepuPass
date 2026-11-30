@@ -121,7 +121,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          OLD="$RUNNER_TEMP/pages_old"
+          # 🔴 用 $PWD 而不是 $RUNNER_TEMP（2026-11-30 撞过）：runner 上
+          #    RUNNER_TEMP 是 Windows 形式（D:\a\_temp），Git Bash 把它原样交给
+          #    tar，tar 看到反斜杠就当转义，报 "D\:\a\\_temp/pages_old:
+          #    Cannot open"。$PWD 在 bash 里已经是 /d/a/... 这种形式，两个工具都认。
+          OLD="$PWD/_pages_old"
+          rm -rf "$OLD"
           mkdir -p "$OLD"
           # 第一次发版时这个分支还不存在，fetch 失败是正常的，不当错误。
           if git fetch --depth=1 origin gh-pages 2>/dev/null; then
@@ -138,8 +143,8 @@ jobs:
           OUT: ${{ steps.pub.outputs.out }}
         run: |
           set -euo pipefail
-          OLD="$RUNNER_TEMP/pages_old"
-          NEW="$RUNNER_TEMP/pages_new"
+          OLD="$PWD/_pages_old"
+          NEW="$PWD/_pages_new"
           rm -rf "$NEW"
           mkdir -p "$NEW"
 
@@ -180,7 +185,7 @@ jobs:
           LABEL: ${{ steps.pub.outputs.label }}
         run: |
           set -euo pipefail
-          NEW="$RUNNER_TEMP/pages_new"
+          NEW="$PWD/_pages_new"
           cd "$NEW"
           git init -q -b gh-pages
           git add -A
