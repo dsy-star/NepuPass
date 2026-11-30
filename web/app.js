@@ -49,6 +49,11 @@ const KEY = {
         而且这台手机的主人知道自己号码；省下的是一次翻通讯录。
         只存一个号（两个账号是同一个号），不存验证码、不存 token。 */
   wtPhone: 'zt.wtphone',
+  /* 上次登录趣智校园用的手机号（2026-11-29）。
+     🔴 **故意不和 `wtPhone` 共用**：那是慧生活的号，两个是两套账号。
+        实际多半是同一个手机号，但「同一个」是巧合，不是规矩 ——
+        共用一个键的话，用户在那边输错一次，这边下次打开就带着错号。 */
+  qzPhone: 'zt.qzphone',
   /* 手动标了「我交过了」的作业（2026-11-13）。
      格式 `{"课程|标题": 标记那一刻的截止秒}`，只存没交的那几条，做完就删。
 
@@ -91,8 +96,8 @@ const DAY_CN = ['一', '二', '三', '四', '五', '六', '日'];
    这种没法解释的事。现在 build_apk.py 从这里读，更新清单里的
    version/code 也由 tools/make_update_json.py 从这里读。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '0.1.11';
-const APP_CODE = 202;
+const APP_VERSION = '0.2.1';
+const APP_CODE = 2030;
 
 /* 功能说明书的地址（2026-11-15）。
  *
@@ -109,33 +114,88 @@ const APP_CODE = 202;
  */
 
 
-/* 这一版是**测试版**还是正式版。2026-11-06 加。
+/* 这一版是**正式版**还是**测试版**。2026-11-06 加，2026-11-29 重做。
  *
  * 为什么要有：那几天一天发两三个版，每发一次用户就得装一次，还得盯着有没有
- * 新问题 —— 换谁都会烦。现在的做法是：改完先打成测试版，只在手上装着，
- * **不进更新清单**（version.json 不动，所以别人「检查更新」永远看不到它）；
+ * 新问题 —— 换谁都会烦。做法是：改完先打成测试版，让人装了试；
  * 攒够几处改动了再一起正式发一版。
  *
- * 🔴 这个值由 mobile/beta.py 改：打测试版时写 'beta'，正式发版写 'stable'。
- *    两边对不上的后果很隐蔽 —— build_apk.py --beta 会核这一项，
- *    正式打包时也会核（'beta' 的包不许进 version.json）。 */
-const APP_CHANNEL = 'local';
+ * 🔴 2026-11-29 之前这里是 'local' —— 测试版**根本不进任何清单**，
+ *    只能把手上的包装上去试，等于「测试通道」这个名字有名无实。
+ *    现在这个值真正决定通道（见下面的 updSrc()），两种包都发得出去：
+ *
+ *      'stable'  正式版包：默认读正式清单；用户在设置里打开「接收测试版」
+ *                才会去读测试清单（相当于自愿当试验用户）。
+ *      'beta'    测试版包：**强制**读测试清单，切不回正式清单 ——
+ *                它自己的 code 就排在正式版的号码段里，退回去等于版本倒退。
+ *
+ * 🔴 两边对不上的后果很隐蔽，所以 build_apk.py 会核这一项：
+ *    'beta' 的包不许当正式清单发（code 撞号），'stable' 的包不许进测试清单
+ *    （同一版号下分不清谁是谁）。
+ * 🔴 这个文件在公开仓库里，改完直接提交 —— 它不是密钥，别学 BETA_KEY 那套。 */
+const APP_CHANNEL = 'stable';
 
 /* 测试版序号（2026-11-07 起）：同一版号下的 v1 / v2 / v3…，正式版永远是 0。
  *
  * 用户原话：「以 0.49.2 的测试版 v1，v2 之类的来称呼非正式版本」。
- * 为什么单独一个数：攒量策略改了 —— 测试版不再每次 +1 版号，
- * 一整个开发周期都挂在同一个号上（0.49.2）。光看版号分不出手上装的是第几版，
- * 而这个数在「我的 → 版本」里是唯一能对上的线索。
+ * 为什么单独一个数：测试版不再每次 +1 版号，一整个开发周期都挂在同一个号上。
+ * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
- * 🔴 由 mobile/beta.py 的 set_ver() 写，别手改。 */
-const APP_BETA_SEQ = 14;
+ * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
+const APP_BETA_SEQ = 0;
 
-/* 「手上这一版」在界面上的写法：正式版 `0.48.0`，测试版 `0.49.0 v2`。
+/* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
+ * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
+ * 而一旦拿它当判据，正式包就会被当成测试版、永远显示「测试版 v14」。 */
+const APP_IS_BETA = APP_CHANNEL === 'beta';
+
+/* ------------------------------------------------------------------------
+   版本 code 的号码段（2026-11-29 加，解决测试通道的死结）
+   ------------------------------------------------------------------------
+
+   一个 code 要同时满足两件互相打架的事：
+
+     ① 测试版必须比**已经装着的所有版**新，否则装上没变化、更新器也不提示；
+     ② 同一版号的正式版必须比它的测试版新，否则正式版发出去没人升级
+        （用户手上是 beta 的前一个号，正式版反而更小）。
+
+   唯一的解法是把号段**按版号分带**：正式版占整十（就是它自己的 code），
+   测试版占这十个数里**下面那九个**（band-9 .. band-1）。
+
+       0.1.11 正式版       = 202   （历史遗留，不是整十）
+       0.2.1  正式版       = 2030
+       0.2.2  测试版 v1..v9 = 2031 .. 2039
+       0.2.2  正式版       = 2040
+
+   注意 beta 落在 **2030 段**而不是 2040 段：如果写成 `band + seq`，
+   就变成 2041..2049，反而比自己的正式版 2040 大 —— 正式版发出去没人升级，
+   更新器还会把正式版用户往回推到 beta。这是最容易写错的一处。
+
+   于是 numbered 空间是单调的：任何测试版都 > 上一个正式版，
+   而其正式版 > 自己所有测试版。比较逻辑还是**一个整数**，
+   updNewer() 一个字都不用改。
+
+   🔴 正式版的 code 必须是 10 的倍数（即 band），测试版必须是 band - 10 + seq。
+      手写 code 时守住这条，否则上面两条保证立刻失效。
+   🔴 序号只能 1..9。要 v10 就得换一个正式版版号 —— 那是信号，
+      说明这一轮攒的改动该发了。
+   🔴 0.1.11 的 202 是个历史遗留（不是整十），所以**不能再拿它发测试版**：
+     它的 band 是 200，beta 会算到 191..199，比装着的 202 还小。
+     0.2.1 起一律整十，升级链从 202 → 2030 已经接上。
+*/
+const APP_CODE_BAND = Math.floor(APP_CODE / 10) * 10;   // 2040 -> 2040，（202 -> 200）
+const APP_CODE_BETA = APP_IS_BETA && APP_BETA_SEQ > 0
+  ? APP_CODE_BAND - 10 + (APP_BETA_SEQ % 10)  // 2040 的 v1..v9 -> 2031..2039
+  : APP_CODE;
+
+/* 清单里真的会用来比大小的那个数。正式版就是 APP_CODE 本身（整十），
+   测试版是「版号带 + 序号」。下面 updNewer() 和启动日志都读它。 */
+const APP_VER_CODE = APP_CODE_BETA;
+
+/* 「手上这一版」在界面上的写法：正式版 `0.2.1`，测试版 `0.2.2 v2`。
    同一个版号下会打好几个测试版，不带序号的话，手上这个包、录屏里说的那个包、
    用户报问题时报的那个包，三边对不上。 */
-const MYVER = APP_VERSION +
-  (APP_CHANNEL === 'beta' && APP_BETA_SEQ > 0 ? ' v' + APP_BETA_SEQ : '');
+const MYVER = APP_VERSION + (APP_IS_BETA && APP_BETA_SEQ > 0 ? ' v' + APP_BETA_SEQ : '');
 
 
 /* 两套运行环境共用这一份界面：
@@ -324,6 +384,17 @@ let CFG = Object.assign(
     // 为什么不是「每次打开」：一天开十次 App 就查十次，而一天之内
     // 根本不会有新版本 —— 纯属白耗流量。想更勤可以在设置里改成「每次打开」。
     updOn: true, updFreq: 'daily', updLast: 0, updSkip: '',
+    // 更新通道（2026-11-29）：'stable' 正式版（默认）/ 'beta' 测试版。
+    // 🔴 只在 APP_CHANNEL === 'stable' 的包上有效：测试版包的通道由包里那个
+    //    常量强制决定，界面上不给开关（理由见文件头 APP_CHANNEL 那段）。
+    // 🔴 默认必须是 stable —— 这是「不给所有人推试验品」的唯一保险。
+    updChannel: 'stable',
+    // 设置面板里有没有**解锁**「更新通道」那一段（2026-11-30）。
+    // 🔴 默认 false：通道是暗门，连点「检查更新」的标题五次才露出来。
+    //    不是藏个开关玩，是这东西本来就不该被普通用户看见 —— 一旦看见就会点，
+    //    点完手上就是一个「还没正式发布的包」，出了问题还得自己收拾。
+    // 🔴 触发一次就永久记住，之后每次打开面板都直接显示（见 setUpdChannel）。
+    updChannelShown: false,
     // 绑定完课表后「要不要开提醒」问过没有（0.48.1）。
     // 🔴 只问一次：每次绑定都弹一遍就成了骚扰，用户会直接点「先不用」
     //    然后永远不再看它。问过、答过，这个标记就置 true，跟开关无关。
@@ -335,6 +406,10 @@ let CFG = Object.assign(
     // 这个 App 被打开过几次（只数真正画界面的那种，后台那个隐藏页面不算）。
     // 求 Star 的时机靠它：第一次打开就伸手是要糖，不是道谢。
     launchN: 0,
+    // 功能页选中的是哪一块（2026-11-29）。
+    // 🔴 存的是功能 id 不是下标：以后在 FEATS 中间插一个新功能，下标会整体
+    //    错位（用户切过去看到的是另一个功能），id 不会。
+    feat: 'water',
     // 后台自动（0.50.0 v5）：默认**两个都关**。
     // 后台联网、替用户动账号这种事，不能自己替他打开。
     //   cxOn   学习通每隔 cxMin 分钟自己查一次
@@ -500,7 +575,7 @@ async function api(path, body) {
   if (path === '/api/state') {
     return { ok: true, data: DATA, config: CFG, version: APP_VERSION, native: NATIVE };
   }
-  if (/^\/api\/(water|cx)\//.test(path)) {
+  if (/^\/api\/(water|cx|qzxy)\//.test(path)) {
     if (NATIVE) return window.NativeApi.handle(path, body || {});
     return { ok: false, kind: 'native_unavailable', error: '此功能需在东油通 Android 版使用' };
   }
@@ -1727,6 +1802,27 @@ let CUR_PAGE = 'schedule';
    这条 (.4,.5,.25,1) 半程 86%、四分之三处 98%，摊到 360ms 上每一段都还在动。
    ⚠️ 再往上（600ms 以上）就会明显「黏手」，那要同时换曲线，不能只调数字。 */
 const PG_MS = 360;
+
+/** 让浏览器先把这一帧画出来，再去干慢活（2026-11-29）。
+ *
+ *  🔴 为什么需要它：「点一下功能要卡两秒才显示」的根子不在渲染，在**同步阻塞**。
+ *     switchTab 里那几个 render 函数虽然是 async，但在第一个 await 之前会一路
+ *     同步执行到原生桥 —— 而 Android.loadWater() / loadQzxy() 这类接口要解
+ *     Keystore，实测能把主线程按住一秒以上。那段时间浏览器一帧都画不出来，
+ *     用户看到的就是「点了没反应，过会儿才出来」。
+ *
+ *     把慢活挪到「这一帧画完之后」：点下去立刻能看到底部高亮跳过去、页头和
+ *     胶囊条都在，然后内容再填进来。这就是「热显示」。
+ *
+ *  rAF 里再套一个 setTimeout(0)：rAF 的回调还在**同一帧的绘制之前**，
+ *  只等 rAF 的话慢活照样挡在这一帧前面，白等。
+ */
+function nextPaint() {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame !== 'function') { setTimeout(resolve, 0); return; }
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  });
+}
 /* 底部五个 tab 之间：**整幅左右切**，比进出一层更快。
    同一个屏幕位置换内容，人眼对「慢」的容忍度远低于隔一层进出 ——
    iOS 的 tabbar 换页、微信的切换都在 200~260ms 之间。
@@ -1983,9 +2079,21 @@ function switchTab(name) {
   if (name === 'me') renderMe();
   if (name === 'accounts') {
     renderAccounts(); wtStateRefresh();
+    // 趣智校园那一行（2026-11-30）。和 wtStateRefresh 同一个形状：
+    // 先拿手里的画，再异步问一次。60 秒内不重复问，见 qzAccRefresh。
+    qzAccRefresh();
   }
-  // 功能页只保留慧生活798饮水功能。
-  if (name === 'campus') renderWater();
+  // 功能页：先把选择条和面板显隐摆好，再画内容。
+  // 🔴 顺序不能反：renderWater() 会写 #wtNeedLogin / #waterOn 的 hidden，
+  //    而 setFeat() 只管 .featpane 那一层 —— 先 setFeat 再 renderWater，
+  //    「没登录」那块才不会被上一轮面板状态压住。
+  if (name === 'campus') {
+    // pgOnly() 在上面已经放行了这一页，所以 setFeat 里那次 qzMaybeRender
+    // 的三道门都是开的，能真画出来 —— 这里**不要**再调一次：
+    // 那会打第二个 /api/qzxy/state，而两次响应谁后到没准。
+    setFeat(curFeat());
+    renderWater();
+  }
   if (name === 'notice' || name === 'wiki') renderNepuNotices();
   // 校历纯本地计算，没有网络，每次进来重画一遍就行（跨零点后周次会变）
   if (name === 'calendar') renderCalendar();
@@ -4591,7 +4699,7 @@ const FEEDBACK_FIELD_DEVICE = 'device';
 function feedbackUrl() {
   let v = '';
   try {
-    v = 'v' + APP_VERSION + (APP_CHANNEL === 'beta'
+    v = 'v' + APP_VERSION + (APP_IS_BETA
       ? ' beta' + (APP_BETA_SEQ > 0 ? APP_BETA_SEQ : '') : '');
   } catch (e) { /* 版本号读不出来就别带 */ }
   let dev = '';
@@ -6738,7 +6846,7 @@ function renderMe() {
   // 出了问题时这句是第一件要确认的事。
   // 序号也带上（0.49.2 测试版 v2）：同一个版号下打好几版，没有序号就分不清。
   $('meVersion').textContent = 'v' + APP_VERSION +
-    (APP_CHANNEL === 'beta'
+    (APP_IS_BETA
       ? ' · 测试版' + (APP_BETA_SEQ > 0 ? ' v' + APP_BETA_SEQ : '')
       : '');
   // 标题行那颗「后台自动」：文案跟着开关走（开着写「自动开着」）——
@@ -8224,7 +8332,7 @@ function accRows() {
   }));
 
   // 慧生活：两个账号，各自独立
-  if (typeof CX === 'undefined' || typeof WT === 'undefined') return;
+  if (typeof CX !== 'undefined' && typeof WT !== 'undefined') {
   const wtDev = (WT.accounts && WT.accounts.device) || null;
   const wtSco = (WT.accounts && WT.accounts.score) || null;
   const wtKnown = wtStateAt > 0 || !!wtDev || !!wtSco;
@@ -8241,6 +8349,19 @@ function accRows() {
     text: wtSco ? wtMaskPhone(wtSco.phone || '') + ' · 已登录'
                 : (wtKnown ? '还没登录 · 积分、签到要用它' : '还没查过'),
     act: wtSco ? '退出' : '登录',
+  });
+  }
+
+  // 趣智校园（2026-11-30）。**守卫单独写**：上面那段 `return` 是慧生活的
+  // 守卫，挂在它后面的话，慧生活那半边一坏这边也整行消失 —— 两家东西，
+  // 一个挂了不该把另一个也拖下水。
+  rows.push({
+    id: 'qz', k: '趣智校园',
+    on: !!QZ_UI.linked,
+    text: QZ_UI.linked
+      ? (QZ_UI.phone ? wtMaskPhone(QZ_UI.phone) : '') + ' · 已登录'
+      : (QZ_UI.checked ? '还没登录 · 宿舍热水要用它' : '还没查过'),
+    act: QZ_UI.linked ? '退出' : '登录',
   });
 
   return rows;
@@ -8289,6 +8410,11 @@ $('accList').addEventListener('click', (e) => {
   if (who === 'wt-device' || who === 'wt-score') {
     // 已登录 → 退出；没登录 → 就地展开登录表（和以前那两个按钮同一个动作）
     wtAccTap(who === 'wt-score' ? 'score' : 'device');
+    return;
+  }
+  if (who === 'qz') {
+    // 同一套动作：登着就退出，没登就地展开趣智校园那张表。
+    qzAccTap();
     return;
   }
   if (who === 'school') {
@@ -11776,17 +11902,84 @@ function starAskOnce() {
 /* 更新设置从版本行下方进入：自动开关、检查频率和手动检查都放在同一张 sheet。 */
 function renderUpdSettingsState() {
   const last = $('meUpdLast');
-  if (last) last.textContent = CFG.updOn
+  if (!last) return;
+  last.textContent = CFG.updOn
     ? '自动检查已开启 · ' + (UPD_FREQ_CN[CFG.updFreq] || UPD_FREQ_CN.daily)
     : '自动检查已关闭';
+  // 测试通道不是「自动检查」的一部分，是另一个维度（查哪一份清单）。
+  // 开着自动检查却不知道自己在测试通道上，是最容易误会的一种状态 ——
+  // 前一天还好好的，今天多了个奇怪的新界面。
+  if (updChannel() === 'beta') last.textContent += ' · 测试通道';
+}
+
+/* 「更新通道」那一段（2026-11-29 加，2026-11-30 改成暗门）。
+ *
+ * 🔴 默认**整段不渲染**：连点「检查更新」标题五次才出现，之后永久显示。
+ *    没有文字提示、没有半掩的箭头、没有「高级」入口 —— 藏就要藏干净。
+ *
+ * 出现之后两种形态：
+ *   · 正式版包：两档按钮，用户可以自己切到测试版（自愿当试验用户）。
+ *   · 测试版包：只有一行说明，**不给开关**。它自己的 code 排在正式版号段里
+ *     （见文件头），切回正式通道就会被判成「有新版本」，一路把人从测试版
+ *     拽回正式版 —— 而这个包本来就是为了试新东西装的。
+ *
+ * 暗门参数：一秒内连点五次标题。存时间戳而不是计数器，
+ * 断一下就整体作废（理由见 openUpdSettingsSheet）。
+ */
+const UPD_KNOCK_TAPS = 5;
+const UPD_KNOCK_WINDOW_MS = 1000;
+let updTitleTaps = [];
+
+function updChannelVisible() {
+  return !!CFG.updChannelShown;
+}
+
+function updChannelHtml(ch) {
+  if (!updChannelVisible()) return '';
+  const head = '<div class="upd-setting-label">更新通道</div>';
+  if (APP_IS_BETA) {
+    return head + '<div class="upd-channel-note">测试版' +
+      (APP_BETA_SEQ > 0 ? ' v' + APP_BETA_SEQ : '') +
+      ' · 固定走测试通道</div>';
+  }
+  const rows = [['stable', '正式版'], ['beta', '测试版']];
+  return head +
+    '<div class="upd-freq upd-freq-2" role="group" aria-label="更新通道">' +
+      rows.map(([key, cn]) =>
+        '<button type="button" data-upd-ch="' + key + '" class="' + (ch === key ? 'active' : '') +
+        '" aria-pressed="' + (ch === key) + '">' + cn + '</button>').join('') +
+    '</div>' +
+    '<div class="upd-channel-note">' + (ch === 'beta'
+      ? '会先收到还没正式发布的测试版'
+      : '只收正式发布的版本') + '</div>';
+}
+
+/** 切通道。切完把上一次的结果清掉 —— 不清的话，那个 30 秒缓存里存的是
+ *  **另一个通道**的清单，用户点「立即检查」看到的还是旧的结论。 */
+function setUpdChannel(next) {
+  const want = next === 'beta' ? 'beta' : 'stable';
+  if (APP_IS_BETA || CFG.updChannel === want) return;
+  CFG.updChannel = want;
+  updMemo = null;
+  // 「以后再说」记住的是某个通道里的某一版。换通道之后它不再有意义，
+  // 留着会把新通道里的更新一并静音（用户会以为测试版没东西可更）。
+  CFG.updSkip = '';
+  store.set(KEY.settings, CFG);   // 两处改动一次落盘
+  openUpdSettingsSheet();
+  renderUpdSettingsState();
 }
 
 function openUpdSettingsSheet() {
+  // 关掉再打开不接着数：关掉面板就是一个明确的「我不点了」，
+  // 再打开时还留着上次的计数，会在用户随手点一下时炸出来。
+  updTitleTaps = [];
   const on = !!CFG.updOn;
   const freq = UPD_FREQ_SEC[CFG.updFreq] != null ? CFG.updFreq : 'daily';
+  const ch = updChannel();
   $('sheetBody').innerHTML =
-    '<div class="sh-title">检查更新</div>' +
+    '<div class="sh-title" id="updTitle">检查更新</div>' +
     '<div class="sh-sub">当前版本 v' + esc(MYVER) + ' · ' + esc(updAgo(CFG.updLast)) + '</div>' +
+    updChannelHtml(ch) +
     '<div class="upd-setting-row"><span>自动检查更新</span>' +
       '<button type="button" class="upd-toggle' + (on ? ' active' : '') + '" id="updAutoToggle" role="switch" aria-checked="' + on + '"><i></i></button></div>' +
     '<div class="upd-setting-label">间隔</div>' +
@@ -11795,6 +11988,33 @@ function openUpdSettingsSheet() {
     '</div>' +
     '<div class="sheetbtns upd-settings-actions"><button type="button" class="btn primary" id="updCheckNow">立即检查</button></div>';
   $('sheetMask').hidden = false;
+  /* 连点标题五次解锁「更新通道」（2026-11-30）。
+   *
+   * 🔴 一秒内算一轮，**中间断了就从头数**：存的是每次点击的时间戳，
+   *    先砍掉一秒以外的，剩下的够五次才算数。用「上一次点击 + 间隔」那种
+   *    写法会在用户手痒慢慢点的时候误触发，而这里误触发的代价是把测试通道
+   *    摆到一个普通用户面前。
+   * 🔴 触发后立刻重新渲染这一层（不是等下一次打开）：用户点完最后一下，
+   *    期望的就是「现在多了点什么」，没有别的反馈能告诉他成功了。
+   * 🔴 全程没有任何提示 —— toast、日志、震动都不加。它是个暗门。
+   */
+  const title = $('updTitle');
+  if (title && !updChannelVisible()) {
+    title.addEventListener('click', () => {
+      const now = Date.now();
+      updTitleTaps = updTitleTaps.filter((t) => now - t < UPD_KNOCK_WINDOW_MS);
+      updTitleTaps.push(now);
+      if (updTitleTaps.length < UPD_KNOCK_TAPS) return;
+      updTitleTaps = [];
+      CFG.updChannelShown = true;
+      store.set(KEY.settings, CFG);
+      openUpdSettingsSheet();   // 重画，通道那段就出现了
+      renderUpdSettingsState();
+    });
+  }
+  $('sheetBody').querySelectorAll('[data-upd-ch]').forEach((button) => {
+    button.addEventListener('click', () => setUpdChannel(button.dataset.updCh));
+  });
   $('updAutoToggle').addEventListener('click', (e) => {
     CFG.updOn = !CFG.updOn;
     store.set(KEY.settings, CFG);
@@ -12169,7 +12389,13 @@ $('wtBillOpen').addEventListener('click', () => {
 });
 $('wtScanClose').addEventListener('click', () => { wtScanStop(); });
 // 相机用不了时的退路：先关相机（不然灯一直亮），再走粘贴那条老路。
-$('wtScanPaste').addEventListener('click', () => { wtScanStop(); wtAddDev(); });
+$('wtScanPaste').addEventListener('click', () => {
+  // 粘贴那条路也要跟着走对应功能的输入框：相机的路断了不等于这个人
+  // 想加的不是热水器。原来这里写死 wtAddDev，趣智校园点了会去加饮水机。
+  const qz = WT_SCAN.mode === 'qzxy';
+  wtScanStop();
+  if (qz) qzAddDev(); else wtAddDev();
+});
 // 2026-11-10：原来这里给 `#wtStop`（顶部那条上的按钮）挂监听。
 // 那条已经删了 —— 「停止」现在就是设备行上那颗「接水」变的，
 // 监听在 wtPaintDevs 里跟着重画一起重新绑（见那里的注释）。
@@ -12237,18 +12463,51 @@ const UPD_STABLE = [
   'https://cdn.jsdelivr.net/gh/dsy-star/NepuPass@gh-pages/version.json',
   'https://raw.githubusercontent.com/dsy-star/NepuPass/gh-pages/version.json',
 ];
-/* 测试版清单（2026-11-07）：**不挂在任何页面上**，路径也不在公开页面、
-   历史列表、正式版清单里出现 —— 只有测试版 App 自己知道这个地址。
-   发版时正式版和测试版一起传上去，公开那一面看不到它。
+/* 测试版清单（2026-11-07 加，2026-11-29 真正启用）。
+ *
+ * 放在 gh-pages 的 `/beta/` 子目录下，**和正式清单同一个仓库、同一套 CDN**，
+ * 但路径不同 —— 所以公开的发布页、索引页面上看不到它，
+ * 只有手上那个包自己知道去哪读。
+ *
+ * 🔴 正式清单在根路径 `/version.json`，测试清单在 `/beta/version.json`。
+ *    两棵树的线路**必须一一对应**（Pages / fastly / cdn / raw 各一条），
+ *    否则某条线在移动网上挂了，测试通道就没有同等数量的备胎。
+ * 🔴 路径写错 → 404 → fetchManifest 落到备源 → 用户「检查更新」永远显示
+ *    已是最新。这类错误不会报错，只会安静失效，改这里务必在真机上验一次。
+ */
+const UPD_BETA = [
+  'https://dsy-star.github.io/NepuPass/beta/version.json',
+  'https://fastly.jsdelivr.net/gh/dsy-star/NepuPass@gh-pages/beta/version.json',
+  'https://cdn.jsdelivr.net/gh/dsy-star/NepuPass@gh-pages/beta/version.json',
+  'https://raw.githubusercontent.com/dsy-star/NepuPass/gh-pages/beta/version.json',
+];
 
-   🔴 测试版必须**先看这一条**，取不到（还没发过测试版 / 地址被墙）再退回
-      正式版清单。反过来的话，正在试的测试版会被正式版按回去，
-      用户手上那个包第二天就自己变回正式版了。
-   🔴 退回正式版清单是**兜底**，不是常态：正式版的 code 是发版那一刻重新
-      打的、比测试版大，所以真退回去了会提示「有新版本」并装成正式版 ——
-      比永远停在旧测试版强，但只该在测试版清单整个消失时发生。 */
-const UPD_BETA = [];
-const UPD_SRC = (APP_CHANNEL === 'beta' ? UPD_BETA : []).concat(UPD_STABLE);
+/** 当前**生效**的通道：'stable' 或 'beta'。
+ *
+ *  两个来源，优先级从高到低：
+ *    ① `APP_CHANNEL === 'beta'` 的包 —— 强制走测试通道，界面上没有开关。
+ *       理由在常量那段：它的 code 排在正式版号段里，退回正式清单等于版本倒退。
+ *    ② 用户在「检查更新」里选的那个（`CFG.updChannel`，默认 stable）。
+ *       正式版包也可以自愿打开 —— 那是他自己要试新东西，不是被偷偷塞的。
+ */
+function updChannel() {
+  if (APP_IS_BETA) return 'beta';
+  return CFG.updChannel === 'beta' ? 'beta' : 'stable';
+}
+
+/** 这一通道要读的清单地址，**主源在前**。
+ *
+ *  测试通道 = 测试清单在前 + 正式清单垫后。垫后的理由：
+ *    · 没发过测试版时（`/beta/version.json` 404），检查更新还能正常工作；
+ *    · 那一轮测试结束、正式版发出来之后，正在跑测试版的用户会被正式版
+ *      「接回来」—— 正式版 code 是整十，比它的所有测试版都大，所以提示真实有效。
+ *      没人接的话，这些人就永久停在测试版上了。
+ *
+ *  🔴 反过来不行：正式通道绝不能读测试清单。那是把试验品推给所有人。
+ */
+function updSrc() {
+  return updChannel() === 'beta' ? UPD_BETA.concat(UPD_STABLE) : UPD_STABLE;
+}
 
 /* 测试版那一层的口令（2026-11-10）。
  *
@@ -12260,8 +12519,9 @@ const UPD_SRC = (APP_CHANNEL === 'beta' ? UPD_BETA : []).concat(UPD_STABLE);
  *    理由和别处的密钥一样：源码在公开仓库里。
  * 🔴 空串时 `updBetaUrl()` 原样返回 —— 网页版、正式版都不带这个参数，
  *    也就不会因为「服务端要口令、本地没有」而把检查更新弄挂。
- * 🔴 现在 `UPD_BETA` 是空的（测试版改成走 GitHub Release 的 tag），
- *    这套口令是留给以后重新开测试版通道时用的，别顺手删掉。 */
+ * 🔴 2026-11-30：`UPD_BETA` 已重新启用（走 gh-pages 的 `/beta/`，是公开路径，
+ *    不再需要口令），这个常量继续留空。留着是因为一旦将来又要挡一层，
+ *    加值的地方只有一处 —— 别顺手删掉，删了就得重新想一遍这套逻辑。 */
 const BETA_KEY = '';
 
 /** 给测试版那一层的地址挂上口令。别的地址一律原样返回。
@@ -12364,7 +12624,14 @@ const UPD_ALT_DELAY_MS = 1200;
  *  不该打两遍网络。 */
 const UPD_MEMO_SEC = 30;
 
-let updMemo = null;        // { at, info } 上一次成功的结果
+/** 上一次成功拿到的清单。{ at, ch, info }
+ *
+ *  🔴 要连**通道**一起记（`ch`）。只记时间和结果的话，用户在设置里把通道
+ *     从正式切成测试、立刻点「立即检查」，会命中这 30 秒缓存，
+ *     拿到的还是正式清单 —— 界面上表现成「切了通道没反应」。
+ *     他现在就在看这一页，重查一次的成本（几百字节）完全值得。
+ */
+let updMemo = null;
 let updInflight = null;    // 正在查的那一次（手动点会跟着它等，不开第二条）
 
 /** 试一个源。**保证在 ms 内返回**，且不往外抛。 */
@@ -12422,12 +12689,16 @@ async function fetchOne(base, ms) {
  *     （dpdns 只有兜底时才更新），拿错会被判成「有新版本」或「已是最新」。
  */
 async function fetchManifest() {
+  // 现取而不是模块加载时算一次：用户可能刚在设置里把通道切成测试版，
+  // 而那次切换之后紧接着点的「立即检查」必须读新通道 —— 缓存一份地址表
+  // 就会出现「切了通道、点检查、结果还是正式版」这种没法解释的现象。
+  const src = updSrc();
   // 清单数组被清空（本地构建、没配源）时不要往后走：
   // 原来这里会 fetchOne(undefined) 抛 TypeError，被 checkUpdate 兜成
   // 「更新服务暂时不可用」—— 一句话既不说是什么问题，也没法排查。
-  if (!UPD_SRC.length) return { ok: false, error: '这个版本没有配置更新源' };
-  const rest = UPD_SRC.slice(1);
-  if (!rest.length) return fetchOne(UPD_SRC[0], UPD_MAIN_MS);
+  if (!src.length) return { ok: false, error: '这个版本没有配置更新源' };
+  const rest = src.slice(1);
+  if (!rest.length) return fetchOne(src[0], UPD_MAIN_MS);
   // 主源成功就把备源按住不发 —— 备源里那两个国内基本连不上，
   // 每次开 App 都白打两条请求，除了耗用户的流量没有任何意义。
   let stop = false;
@@ -12436,7 +12707,7 @@ async function fetchManifest() {
     if (stop) return [];
     return Promise.all(rest.map((b) => fetchOne(b, UPD_ALT_MS)));
   })();
-  const f = await fetchOne(UPD_SRC[0], UPD_MAIN_MS);
+  const f = await fetchOne(src[0], UPD_MAIN_MS);
   if (f.ok) { stop = true; alts.catch(() => {}); return f; }
   const rs = await alts;
   return rs.filter((x) => x && x.ok)[0] || f;
@@ -12444,8 +12715,11 @@ async function fetchManifest() {
 
 /** 手上的版本比清单新吗。code 是整数，优先信它；老格式退回比版本号字符串。 */
 function updNewer(info) {
+  // 🔴 比的是 APP_VER_CODE 不是 APP_CODE：测试版的 code 在「正式版号段 + 序号」
+  //    那一格里（见文件头的号段说明），拿 APP_CODE 去比，同一个正式版的
+  //    v1 就会被判成「比手上这个新」，装上之后还是同一个号，永远提示更新。
   return (typeof info.code === 'number')
-    ? info.code > APP_CODE
+    ? info.code > APP_VER_CODE
     : verCmp(info.version, APP_VERSION) > 0;
 }
 
@@ -12505,10 +12779,14 @@ async function checkUpdate(manual) {
     return { ok: false, error: '本机无网络，请检查连接' };
   }
   // 30 秒内刚查过：自动检查直接用上次的结果，不再打一遍网络。
-  if (!manual && updMemo &&
+  // 🔴 通道不一样就不算「刚查过」—— 那是另一份清单，两个通道的
+  //    version/code 完全不同，混用会把「切了没反应」演成真的。
+  if (!manual && updMemo && updMemo.ch === updChannel() &&
       (Math.floor(Date.now() / 1000) - updMemo.at) < UPD_MEMO_SEC) {
     return { ok: true, newer: updNewer(updMemo.info), info: updMemo.info };
   }
+  // 这一次查的是哪个通道，全程跟着走（下面的缓存写入要用它）。
+  const ch = updChannel();
 
   const run = (async () => {
     let r;
@@ -12526,7 +12804,7 @@ async function checkUpdate(manual) {
     const info = r.info;
     CFG.updLast = Math.floor(Date.now() / 1000);
     store.set(KEY.settings, CFG);
-    updMemo = { at: CFG.updLast, info: info };
+    updMemo = { at: CFG.updLast, ch: ch, info: info };
 
     const newer = updNewer(info);
     if (!newer) {
@@ -13441,11 +13719,18 @@ function wtExpire(kind) {
 /** 画余额。🔴 `null` 走「没读到」，绝不兜底成 0。 */
 function wtPaintBal() {
   const tip = $('wtBalTip');
-  // 🔴 2026-11-13：余额这个数**只画一处** —— 顶上那张「饮水」小卡（`#mcWaterV`）。
-  //    这里原来还有 `<div id="wtBalV">` 的大字，和顶上那张写的是同一个数；
-  //    真机 360×712 上功能页本来只剩 36px 余量，并排两张小卡一加就溢出 48px。
-  //    同一个数在一屏上出现两遍，用户还会问「以哪个为准」。
-  //    所以大字撤了，这里只留「没读到的原因」——它平时 hidden，占 0px。
+  // 🔴 2026-11-30：余额的**唯一落点**就是这个 `#wtBalV`。
+  //    2026-11-13 那时靠顶上两张小卡（`#mcWater*`）显示，可那两块 DOM 后来
+  //    整块没了，`paintMiniWallets()` 取不到节点就静默 return —— 界面上
+  //    一个余额都不显示。现在写在这里，null 一律说「没读到」，不兜底成 0。
+  const v = $('wtBalV');
+  if (v) {
+    const n = WT.bal;
+    const ok = typeof n === 'number' && isFinite(n);
+    const dev = !!(WT.accounts && WT.accounts.device);
+    v.textContent = ok ? ('¥' + n.toFixed(2)) : (dev ? '没读到' : '未登录');
+    v.classList.toggle('unknown', !ok);
+  }
   if (tip) {
     if (WT.balErr && !WT.expired && !WT.offNote) {
       tip.hidden = false;
@@ -13457,7 +13742,9 @@ function wtPaintBal() {
       tip.textContent = '';
     }
   }
-  // 顶上那张「饮水」小卡跟着这个数走（余额的唯一落点）。
+  // ⚠️ 2026-11-30：`paintMiniWallets()` 留着但已经是空转 —— 它要的
+  //    `#mcWaterV` / `#mcWaterS` 两块 DOM 早就不在了，取不到就 return。
+  //    别照着它去找余额，余额只在上面那个 `#wtBalV`。
   if (typeof paintMiniWallets === 'function') paintMiniWallets();
 }
 
@@ -13741,7 +14028,12 @@ async function wtAddDev() {
      ③ 视频还没出画面时 videoWidth 是 0，往 canvas 上画会得到空图 ⇒ 每帧
         先看 videoWidth，画布尺寸也按它算。 */
 
-const WT_SCAN = { stream: null, timer: 0, waitT: 0, last: '', cv: null };
+const WT_SCAN = {
+  stream: null, timer: 0, waitT: 0, last: '', cv: null,
+  // 这一台相机现在是谁在用。两个功能共用同一个浮层和同一套相机/解码，
+  // 只在「解出来之后交给谁」分叉 —— 各建一套就是两套权限、两套超时话术。
+  mode: 'water',
+};
 
 /** 能不能扫。少任何一样都给粘贴那条路，不硬来。
  *  ⚠️ 这里**不再检查 `window.jsQR`** —— 它现在按需加载，点开扫码之前
@@ -13789,8 +14081,9 @@ function wtScanFail(head, why) {
   wtScanSay(why);
 }
 
-async function wtScanOpen() {
+async function wtScanOpen(mode) {
   if (!$('wtScan').hidden) return;
+  WT_SCAN.mode = (mode === 'qzxy') ? 'qzxy' : 'water';
   WT_SCAN.last = '';
   $('wtScan').hidden = false;
   $('wtScan').classList.remove('bad');
@@ -13917,7 +14210,48 @@ function wtScanTick() {
   try {
     r = window.jsQR(img.data, cw, ch, { inversionAttempts: 'dontInvert' });
   } catch (e) { return; }
-  if (r && r.data) wtScanTaken(r.data);
+  if (!r || !r.data) return;
+  // 解出来之后交给谁：惠生活认设备编号，趣智校园认 12 位 MAC。
+  if (WT_SCAN.mode === 'qzxy') qzScanTaken(r.data);
+  else wtScanTaken(r.data);
+}
+
+/** 趣智校园的码里挖 MAC。
+ *
+ *  🔴 不能借用 `wtNormDevice` / `wtDevIdOk`：那两条是给慧生活的设备编号
+ *     写的，允许字母加点号冒号、最长 64 位；而这里要的是**12 位十六进制**。
+ *     拿错尺子量，`KLCXKJ-Water,W,A1B2C3D4E5F6` 会被整串收下当设备码。
+ *  文档（API-qzxy.md 蓝牙章）给的格式是 `KLCXKJ-Water,W,<12 位 MAC>`。
+ *     但码是第三方印的，多一段前缀少一段都可能 —— 所以不按格式切，
+ *     直接在整串里找「能当 MAC 的那 12 位」。 */
+function qzMacFrom(text) {
+  const raw = String(text || '');
+  if (!raw) return '';
+  const up = raw.toUpperCase();
+  // 先按分隔符切开，逐段看：整段正好是 12 位十六进制就是它。
+  const parts = up.split(/[^0-9A-F]+/);
+  for (let i = 0; i < parts.length; i += 1) {
+    if (parts[i].length === 12) return parts[i];
+  }
+  // 兜底：带分隔符的写法（A1:B2:C3:D4:E5:F6 / A1-B2-... / A1 B2 ...）。
+  // 厂商的「复制 MAC」多数是这种，去掉分隔后正好 12 位才算数 ——
+  // 不是 12 位就宁可返回空，让界面说「这不是热水器的码」，
+  // 也不能把一串不相干的东西当设备码提交上去。
+  const flat = up.replace(/[^0-9A-F]/g, '');
+  if (flat.length === 12) return flat;
+  return '';
+}
+
+/** 解出一条趣智校园的码。认不出就**留在相机里**继续扫，只改提示那句
+ *  （和 `wtScanTaken` 同一个做法：踢出去重来一遍反而更烦）。 */
+function qzScanTaken(raw) {
+  const text = String(raw || '').trim();
+  if (!text || text === WT_SCAN.last) return;
+  WT_SCAN.last = text;
+  const mac = qzMacFrom(text);
+  if (!mac) { wtScanSay('这不是热水器的码'); return; }
+  wtScanStop();
+  qzAddDevByMac(mac);
 }
 
 /** 解出一条码。认不出是设备就**留在相机里**继续扫，只改提示那句。 */
@@ -15820,6 +16154,10 @@ async function renderWater() {
   // 首屏那一屏本来就空着，下面照样会等真实结果。
   if (wtSnap) wtApplyState(wtSnap, true);
 
+  // 到这里这一页该有的东西都已经画上了（有缓存的话就是完整一屏）。
+  // 先让浏览器把它画出来，再去问原生桥 —— 读凭据要解 Keystore，会按住主线程。
+  await nextPaint();
+
   let st;
   try {
     st = await api('/api/water/state');
@@ -15985,6 +16323,75 @@ function wtCancelLogin() {
   wtPaintAccounts();
   // 一个账号都没有的话，账号卡本来就空着 —— 把它顶上来当「首次使用」的说明
   if (!WT.accounts.device && !WT.accounts.score) wtShowOff();
+}
+
+/* ---------------- 趣智校园的账号管理侧（2026-11-30）----------------
+ * 用户：「趣智校园的账号登录也要做到我的-账号管理里面，和惠生活的登录
+ * 显示逻辑一致即可」。
+ * 🔴 形状照慧生活那套抄：一行状态 + 就地展开同一页的表单 + 登完回原页。
+ * 🔴 但**不共用** WT 里的任何字段：两家账号，混在一起就会出现
+ *    「登了趣智校园，慧生活那行也变已登录」。
+ */
+
+/** 账号页要的那点状态：连没连、手机号。60 秒内不重复问。
+ *  `checked` 单独记：区分「还没查过」和「查过了确实没登」——
+ *  和慧生活 `wtKnown` 同一个道理，把「没查到」说成「没登录」是假话。 */
+let qzStateAt = 0;
+async function qzAccRefresh(force) {
+  if (!force && qzStateAt && (Date.now() - qzStateAt) < 60000) return;
+  let r = null;
+  try { r = await api('/api/qzxy/state'); } catch (e) { return; }
+  QZ_UI.checked = true;
+  QZ_UI.linked = !!(r && r.ok && r.linked);
+  QZ_UI.phone = (r && r.phone) || '';
+  QZ_UI.avail = !(r && r.available === false);
+  qzStateAt = Date.now();
+  if (CUR_PAGE === 'accounts') renderAccounts();
+  else paintAccCount();
+}
+
+/** 账号页那颗「登录 / 退出」。 */
+async function qzAccTap() {
+  if (QZ_UI.busy) return;
+  if (QZ_UI.linked) { await qzLogout(); return; }
+  qzOpenLogin();
+}
+
+/** 把趣智校园的表单展开在账号管理页上。
+ *  🔴 和 `wtOpenLogin` 是两份，但**同一个动作**：两处各写一份校验一定会
+ *     漏一处。所以这里只管展开与回填，校验和提交都在 `qzLogin` 里。 */
+function qzOpenLogin() {
+  if (QZ_UI.avail === false) {
+    toast('这个版本打不开趣智校园，请更新东油通', 3600);
+    return;
+  }
+  const box = $('qzOffAcc');
+  if (!box) return;
+  // 慧生活那张表先收起来：两套表单同时在屏幕上，用户分不清在登哪个
+  if (typeof $('waterOff') !== 'undefined' && $('waterOff')) $('waterOff').hidden = true;
+  box.hidden = false;
+  const ph = $('qzPhone');
+  if (ph && !ph.value.trim()) ph.value = store.get(KEY.qzPhone, '') || '';
+  const why = $('qzLoginWhy');
+  if (why) why.textContent = '短信验证码登录，不用密码。';
+  const t = $('qzLoginTitle');
+  if (t) t.textContent = '登录趣智校园';
+  qzLoginTip('', false);
+  if (box.scrollIntoView) {
+    try { box.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) {}
+  }
+  if ($('qzSms')) $('qzSms').focus();
+}
+
+function qzCancelLogin() {
+  const box = $('qzOffAcc');
+  if (box) box.hidden = true;
+  if ($('qzSms')) $('qzSms').value = '';
+  clearInterval(QZ_UI.timer);
+  QZ_UI.timer = 0; QZ_UI.cd = 0;
+  const b = $('qzSend');
+  if (b) { b.disabled = false; b.textContent = '发送'; }
+  qzLoginTip('', false);
 }
 
 async function wtLogin() {
@@ -17227,6 +17634,1069 @@ function yktStats() {
   };
 }
 
+/* ==================================================================
+   功能页：胶囊式功能选择（2026-11-29）
+   ------------------------------------------------------------------
+   用户原话：「红色框圈出来的通知去掉，改成胶囊式的功能选择，目前只有一个
+   功能，只显示惠生活，我后续会加入新的功能，如果两个，则两个功能一个占
+   50%，最多三个，超过三个的左右滑动进行选择，下面的绿色框起部分改为页面
+   展示位置，当选中上面的功能时，下方展示所对应的内容」。
+
+   ⇒ 接新功能**只改这一张表**：往 `FEATS` 里加一项，再在 index.html 的
+     `#page-campus > .scroll` 里放一个
+     `<div class="featpane" id="featXxx" data-feat="xxx">…</div>`，
+     `data-feat` 对上这里的 `id`。选择条、宽度规则、横滑、记忆都不用动。
+
+   🔴 宽度规则（1 个占满 / 2 个各半 / 3 个各三分之一 / 4 个起横滑）全在
+      CSS 里（`.featseg-b` 的 `flex: 1 1 0` + `.featseg[data-many]`），
+      这里只负责在超过 3 颗时打上 `data-many` —— 别在 JS 里算像素宽度，
+      那套算法在字体缩放、横竖屏切换时都会算错。
+   ================================================================== */
+const FEATS = [
+  { id: 'water', name: '惠生活' },
+  /* 2026-11-29：用户「在功能页的胶囊添加一个趣智校园」。
+     两颗 ⇒ 按 CSS 的 `flex: 1 1 0` 各占一半，一行都不用另写。 */
+  { id: 'qzxy', name: '趣智校园' },
+];
+/** 最多并排几颗。超过这个数就改成横向滑动（用户 2026-11-29 的规矩）。 */
+const FEAT_FIT_MAX = 3;
+
+/** 当前该显示哪一块。存的值不在 `FEATS` 里就退回第一块 ——
+ *  以后删掉某个功能时，用户本机存着那个 id，不兜底的话这一页会全空白。 */
+function curFeat() {
+  const want = String(CFG.feat || '');
+  return FEATS.some((f) => f.id === want) ? want : (FEATS[0] && FEATS[0].id) || '';
+}
+
+/** 画选择条。每次切功能都重画：只有一颗时也要画（用户要的是「只显示惠生活」，
+ *  不是「一个功能就不显示选择条」）—— 一屏只有一颗胶囊，本身就是这一页的
+ *  结构说明，以后多出第二颗时位置不会跳。 */
+function renderFeatSeg() {
+  const box = $('featSeg');
+  if (!box) return;
+  const cur = curFeat();
+  // 只有一颗功能时不打 data-many：一颗要占满整条（`flex: 1 1 0` 已经是
+  // 这个效果）。超过 3 颗才换成「按内容宽 + 横滑」，见 app.css 的 `.featseg`。
+  if (FEATS.length > FEAT_FIT_MAX) box.dataset.many = '1';
+  else delete box.dataset.many;
+  let html = '';
+  FEATS.forEach((f) => {
+    const on = f.id === cur;
+    html += '<button class="featseg-b' + (on ? ' on' : '') + '"' +
+            ' id="featB_' + esc(f.id) + '"' +
+            ' data-feat="' + esc(f.id) + '"' +
+            ' role="tab" aria-selected="' + (on ? 'true' : 'false') + '"' +
+            ' aria-controls="feat' + esc(f.id.charAt(0).toUpperCase() + f.id.slice(1)) + '">' +
+            esc(f.name) + '</button>';
+  });
+  box.innerHTML = html;
+  box.querySelectorAll('.featseg-b').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (b.dataset.feat === curFeat()) return;
+      setFeat(b.dataset.feat);
+    });
+  });
+  // 选中的那颗永远要看得见（第 4 颗起会横滑，切到最右那颗再进来时
+  // 不滚过去就等于「点了看不见」）。
+  const on = box.querySelector('.featseg-b.on');
+  if (on && on.scrollIntoView) {
+    try { on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
+  }
+}
+
+/** 切换功能：换面板 + 记住选择。
+ *
+ *  🔴 只管 `.featpane` 这一层的 `hidden`，**不碰**里面的 `#wtNeedLogin` /
+ *     `#waterOn` —— 那是「登没登录」的事，由 `wtApplyState()` 说了算。
+ *     两边都写 hidden 的话，切走再切回来就会把「没登录」那块顶出来。
+ *  🔴 不清数据、不重读：切回来看到的是原来那一份（和 tab 之间切换同一个规矩）。 */
+function setFeat(id) {
+  const cur = FEATS.some((f) => f.id === id) ? id : curFeat();
+  CFG.feat = cur;
+  try { store.set(KEY.settings, CFG); } catch (e) {}
+  document.querySelectorAll('#page-campus .featpane').forEach((p) => {
+    p.hidden = p.dataset.feat !== cur;
+  });
+  renderFeatSeg();
+  // 换到哪一块就画哪一块。放在这里而不是每个调用方各写一遍：
+  // 胶囊点选、键盘左右、启动兜底三条路都从这里过。
+  qzMaybeRender();
+}
+if ($('featSeg')) {
+  $('featSeg').addEventListener('keydown', (e) => {
+    // 键盘左右切换（无障碍）：role="tab" 的常规交互，不额外占屏幕。
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const cur = curFeat();
+    const i = FEATS.findIndex((f) => f.id === cur);
+    const n = (i + (e.key === 'ArrowRight' ? 1 : -1) + FEATS.length) % FEATS.length;
+    if (FEATS[n] && FEATS[n].id !== cur) {
+      e.preventDefault();
+      setFeat(FEATS[n].id);
+      const b = $('featB_' + FEATS[n].id);
+      if (b && b.focus) b.focus();
+    }
+  });
+}
+
+/* ==================================================================
+   趣智校园（宿舍洗澡热水）—— 界面层
+   ------------------------------------------------------------------
+   2026-11-29 接入。用户：「在功能页的胶囊添加一个趣智校园，然后
+   https://github.com/yehu-imei/linyu 读一下本地的项目和这个项目，研究
+   一下这个 linyu 的项目能不能整合到这个里面，确保最少代码改动，确保功能可用」。
+
+   ⇒ 只做「云端设备」这一半：登录 / 余额 / 设备 / 开阀 / 关阀 / 结算，
+     全走 `https://v3-api.china-qzxy.cn`（协议层在 web/native.js 的
+     `QzxyApi`，接口名 `/api/qzxy/*` 两边一一对应）。
+     Linyu 的**蓝牙直连那半套没有接**：它要 BLE 扫描 + 私有特征值读写，
+     而东油通的清单里连一条蓝牙权限都没有。
+
+   🔴 和惠生活是**两家**：两套账号、两套凭据、两套显隐判据。这里写的每个
+      `hidden` 只属于本模块，一概不碰 `#wtNeedLogin` / `#waterOn`。
+
+   🔴 面板自己的 `hidden` 只由 `setFeat()` 管。本模块连它都不碰 ——
+      否则「登没登录」和「切没切到这个功能」两套判据会互相覆盖，
+      写反了就是「切走了还露着」或者「切回来一片空白」。
+   ================================================================== */
+const QZ_UI = {
+  busy: false,      // 防连点（不是防重复提交）
+  cd: 0, timer: 0,  // 发码倒计时
+  linked: false,
+  bal: null,        // null = 没读到。**绝不当 0 用**，和慧生活同一条红线。
+  devs: [],
+  live: null,       // { sn, orderNo, at, autoOff, money } 正在出水的这一台
+  poll: 0,          // 出水期间的轮询器（问服务端「还在出水吗」）
+  tick: 0,          // 秒针：只为了把那行计时文字走起来，不发请求
+  // ---- 账号管理那一侧要的（2026-11-30）----
+  checked: false,   // 查过没有。`linked:false` + `checked:false` 是「还没查」，
+                    // 不是「没登录」—— 把没查到说成没登录是假话。
+  phone: '',        // 登着的手机号（打码显示用）
+  avail: null,      // 这个壳有没有 req2/saveQzxy；null = 还不知道
+  // ---- 使用码 / 账单 ----
+  code: null,       // 生效码那一坨；null = 还没读到（**不是「没有码」**）
+  codePending: null,// 刚换出来的候选码 { code, remain, at }，3 分钟内要领
+  codeCd: 0,        // 候选码的领取倒计时
+  bills: [],        // 账单行
+  billAt: 0,        // 账单上次读的时间
+};
+
+/** 只认数字。'abc' / '' / undefined 一律 null —— 别用 Number()，
+ *  它把 '' 变成 0，那就成了「余额 0 元」。 */
+function qzNum(v) {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function qzMoney(v) {
+  const n = qzNum(v);
+  return n == null ? '没读到' : '¥' + n.toFixed(2);
+}
+
+function qzLoginTip(msg, bad) {
+  const el = $('qzLoginTip');
+  if (!el) return;
+  if (!msg) { el.hidden = true; el.textContent = ''; el.classList.remove('bad'); return; }
+  el.hidden = false;
+  el.textContent = msg;
+  el.classList.toggle('bad', !!bad);
+}
+
+function qzDevTip(msg, bad) {
+  const el = $('qzDevTip');
+  if (!el) return;
+  if (!msg) { el.hidden = true; el.textContent = ''; el.classList.remove('bad'); return; }
+  el.hidden = false;
+  el.textContent = msg;
+  el.classList.toggle('bad', !!bad);
+}
+
+function qzBalTip(msg) {
+  const el = $('qzBalTip');
+  if (!el) return;
+  if (!msg) { el.hidden = true; el.textContent = ''; el.classList.remove('bad'); return; }
+  el.hidden = false;
+  el.textContent = msg;
+  el.classList.toggle('bad', true);
+}
+
+/** 「正在出水 3:20」那一行。
+ *
+ *  🔴 计时**只能从 start() 那一刻算起**：接口给的 `createTime` 是
+ *     服务端当前时间（Unix 秒），不是下单时间，拿它减就永远是 0。
+ *     `autoOff` 也只在服务端真给了秒数时才显示 —— 那个字段名是从 Linyu
+ *     的行为反推出来的、抓包时还被截断过，读不到就当不知道，不编。
+ */
+function qzLiveText() {
+  const l = QZ_UI.live;
+  if (!l) return '';
+  const sec = Math.max(0, Math.floor((Date.now() - (l.t0 || Date.now())) / 1000));
+  const mm = Math.floor(sec / 60);
+  const ss = sec % 60;
+  let t = '正在出水 ' + mm + ':' + (ss < 10 ? '0' + ss : ss);
+  if (l.autoOff > 0) t += ' · 约 ' + Math.round(l.autoOff / 60) + ' 分钟自动关';
+  return t;
+}
+
+function qzFillPhone() {
+  const el = $('qzPhone');
+  if (!el) return;
+  if (el.value) return;
+  el.value = String(store.get(KEY.qzPhone, '') || '');
+}
+
+/** 画设备行。结构完全照慧生活那套 `.wtdev`（同一张卡、同一套行高），
+ *  只是按钮写「开阀」而不是「接水」，因为这里是洗澡热水。 */
+function qzPaintDevs() {
+  const box = $('qzDevs');
+  if (!box) return;
+  const n = $('qzDevN');
+  const devs = QZ_UI.devs;
+  if (n) n.textContent = devs.length > 1 ? (devs.length + ' 台') : '';
+  if (!devs.length) {
+    box.innerHTML = '';
+    qzDevTip('还没添加热水器。点右上角那颗图标，输入机器上那张码里的设备码。', false);
+    return;
+  }
+  qzDevTip('');
+  box.innerHTML = devs.map((d) => {
+    const on = !!(QZ_UI.live && QZ_UI.live.sn === d.sn);
+    return '<div class="wtdev">' +
+      '<span class="wtdev-main' + (on ? ' has-sub' : '') + '">' +
+        '<span class="wtdev-name">' + esc(d.name || d.sn || '热水器') + '</span>' +
+        (on ? '<span class="wtdev-sub">' + esc(qzLiveText()) + '</span>' : '') +
+      '</span>' +
+      '<button class="wtdev-go' + (on ? ' stop' : '') + '"' +
+      ' data-sn="' + escAttr(d.sn || '') + '"' +
+      ' data-name="' + escAttr(d.name || '') + '"' +
+      (on ? ' aria-label="停止用水"' : '') + '>' +
+      (on ? '停止' : '开阀') + '</button>' +
+      '<button class="wtdev-more" data-mac="' + escAttr(d.mac || '') + '"' +
+      ' aria-label="更多操作">' +
+        '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7"/>' +
+        '<circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>' +
+      '</button>' +
+    '</div>';
+  }).join('');
+  // innerHTML 会把监听一起扔掉 ⇒ 每次重画都重绑。不重绑的话
+  // 第二次进来点了没反应，而且**不报错**（慧生活那边踩过）。
+  box.querySelectorAll('button[data-sn]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const one = QZ_UI.devs.filter((x) => x.sn === b.dataset.sn)[0];
+      if (!one) return;
+      if (b.classList.contains('stop')) qzStop(one);
+      else qzStart(one);
+    });
+  });
+  box.querySelectorAll('button[data-mac]').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (wtPop && wtPop.anchor === b) { wtPopClose(); return; }
+      qzDevMenu(b);
+    });
+  });
+}
+
+function qzDevMenu(anchor) {
+  const mac = anchor.dataset.mac || '';
+  const pick = (id) => {
+    wtPopClose();
+    if (id === 'copy') {
+      if (wtCopy(mac)) toast('已复制设备码');
+      else toast('复制不了，请长按这行文字手动抄：' + mac, 4000);
+      return;
+    }
+    if (id === 'remove') qzRemoveDev(mac);
+  };
+  wtPopShow(anchor,
+    '<button class="wtpop-i" data-act="copy">复制设备码</button>' +
+    '<button class="wtpop-i danger" data-act="remove">移除</button>',
+    (el) => {
+      el.querySelectorAll('[data-act]').forEach((b) => {
+        b.addEventListener('click', () => pick(b.dataset.act));
+      });
+    });
+}
+
+/* ------------------------------------------------------------------ 读 */
+
+/** 这次读到的余额/设备。余额和设备**分开报错**：一个挂了不该把另一个
+ *  也变成「读不到」，也不许安静吞掉（「没读到」和「没有」是两件事）。 */
+async function qzLoadHome() {
+  let r = null;
+  try {
+    r = await api('/api/qzxy/home');
+  } catch (e) {
+    qzBalTip('余额没读到：' + (e && e.message ? e.message : e));
+    return;
+  }
+  if (!r || !r.ok) {
+    if (r && r.kind === 'auth') { qzExpire((r && r.error) || '登录过期了'); return; }
+    QZ_UI.bal = null;
+    qzBalTip('没读到：' + ((r && r.error) || '未知原因'));
+    qzPaintBal();
+    return;
+  }
+  if (Array.isArray(r.devs)) QZ_UI.devs = r.devs;
+  if (r.balance) {
+    QZ_UI.bal = qzNum(r.balance.money);
+    qzBalTip('');
+  } else {
+    QZ_UI.bal = null;
+    qzBalTip('余额没读到：' + (r.balanceError || '未知原因'));
+  }
+  qzPaintBal();
+  qzPaintDevs();
+}
+
+function qzPaintBal() {
+  const v = $('qzBalV');
+  if (!v) return;
+  const n = QZ_UI.bal;
+  v.textContent = n == null ? '没读到' : '¥' + n.toFixed(2);
+  v.classList.toggle('unknown', n == null);
+}
+
+/** 门票失效（被挤号 / 过期）。Linyu 25 秒心跳那套我们不做 ——
+ *  它靠轮询发现挤号，我们只在真出错时认。 */
+function qzExpire(msg) {
+  qzLiveStop();
+  QZ_UI.linked = false;
+  QZ_UI.devs = [];
+  QZ_UI.bal = null;
+  QZ_UI.code = null;
+  QZ_UI.codePending = null;
+  QZ_UI.bills = [];
+  const off = $('qzNeedLogin'), on = $('qzOn');
+  if (off) off.hidden = false;
+  if (on) on.hidden = true;
+  qzFillPhone();
+  qzNeedSay('登录过期了', msg ? (msg + '，重新登一次就好。') : '重新登一次就好。');
+  renderFeatSeg();
+}
+
+/** 功能页那张「还没登录」卡的标题与副标题。
+ *  🔴 原来是就地登录表，2026-11-30 搬到账号管理，这儿只剩两句话 + 一颗
+ *     按钮（和慧生活 `#wtNeedLogin` 完全对称）。 */
+function qzNeedSay(title, sub) {
+  const t = $('qzNeedTitle'), p = $('qzNeedSub');
+  if (t && title) t.textContent = title;
+  if (p) p.textContent = sub || '';
+}
+
+/** 进页面 / 切到这个功能时画一次。 */
+async function renderQzxy() {
+  const off = $('qzNeedLogin'), on = $('qzOn');
+  if (!off || !on) return;
+  let r = null;
+  try {
+    r = await api('/api/qzxy/state');
+  } catch (e) {
+    r = { ok: false, error: (e && e.message) || String(e) };
+  }
+  const linked = !!(r && r.ok && r.linked);
+  QZ_UI.linked = linked;
+  QZ_UI.checked = true;
+  QZ_UI.phone = (r && r.phone) || '';
+  QZ_UI.avail = !(r && r.available === false);
+  qzStateAt = Date.now();
+  if (!linked) {
+    off.hidden = false;
+    on.hidden = true;
+    // 三种「没登」要说三句不同的话：接口挂了 ≠ 版本太旧 ≠ 凭据坏了 ≠ 没登过。
+    if (r && !r.ok) qzNeedSay('读不到登录状态', (r.error || '') + '，稍后再试。');
+    else if (r && r.available === false) {
+      qzNeedSay('这个版本打不开趣智校园', '请更新东油通。');
+    } else if (r && r.broken) qzNeedSay('上次存的登录状态坏了', '重新登一次就好。');
+    else qzNeedSay('还没登录趣智校园', '宿舍热水、使用码、消费记录都要先登录。');
+    qzFillPhone();
+    renderFeatSeg();
+    return;
+  }
+  off.hidden = true;
+  on.hidden = false;
+  QZ_UI.devs = Array.isArray(r.devs) ? r.devs : [];
+  qzPaintDevs();
+  await qzLoadHome();
+  // 使用码和账单：只在真的站在这一屏时才读（切走再切回来会重进这里）。
+  // 顺序无所谓，两个都会自己报错，一个挂了不挡另一个。
+  qzPaintCode();
+  qzPaintCodeBtns();
+  qzPaintBills();
+  await qzLoadCode();
+  // 消费记录默认收起，但账单照拉：卡头右侧那句「¥0.08 · 11-30」就是
+  // 收起状态下唯一的信息，不拉就空着，看着像没读到。
+  await qzLoadBills(0);
+}
+
+/** 只在真的**看得见这一块**时才联网。
+ *
+ *  🔴 三道门缺一不可：当前选的是 qzxy、面板没被 setFeat 藏起来、
+ *     整个功能页也没被 tab 藏起来。少最后一道的话，开机时 setFeat()
+ *     也会调到这里 —— 那时用户在课表页，却先打了一个趣智校园的请求。 */
+function qzMaybeRender() {
+  if (curFeat() !== 'qzxy') return;
+  const pane = $('featQzxy');
+  if (!pane || pane.hidden) return;
+  const page = $('page-campus');
+  if (page && page.hidden) return;
+  // 🔴 等这一帧画完再读凭据（2026-11-29）。`/api/qzxy/state` 落到
+  //    Android.loadQzxy()，那是个**同步**接口、要解 Keystore，能把主线程
+  //    按住一秒以上。直接在这里调，用户点完胶囊条整页都不出来 ——
+  //    这就是「点功能卡几秒」的另一半（另一半在 renderWater）。
+  nextPaint().then(renderQzxy);
+}
+
+/* ------------------------------------------------------------------ 登录 */
+
+function qzCountdown(sec) {
+  clearInterval(QZ_UI.timer);
+  const btn = $('qzSend');
+  let n = sec;
+  const paint = () => {
+    if (n <= 0) {
+      clearInterval(QZ_UI.timer);
+      QZ_UI.timer = 0;
+      QZ_UI.cd = 0;
+      if (btn) { btn.disabled = false; btn.textContent = '发送'; }
+      return;
+    }
+    QZ_UI.cd = n;
+    if (btn) { btn.disabled = true; btn.textContent = n + 's'; }
+    n -= 1;
+  };
+  paint();
+  QZ_UI.timer = setInterval(paint, 1000);
+}
+
+async function qzSendSms() {
+  if (QZ_UI.busy) return;
+  const phone = ($('qzPhone') && $('qzPhone').value || '').trim();
+  if (!/^1\d{10}$/.test(phone)) { qzLoginTip('手机号要 11 位数字', true); return; }
+  QZ_UI.busy = true;
+  const btn = $('qzSend');
+  if (btn) btn.disabled = true;
+  qzLoginTip('正在发短信…', false);
+  try {
+    const r = await api('/api/qzxy/sms', { phone });
+    if (!r || !r.ok) {
+      qzLoginTip((r && r.error) || '发不出去，稍后再试', true);
+      return;
+    }
+    store.set(KEY.qzPhone, phone);
+    qzLoginTip('短信已发送，看看手机', false);
+    qzCountdown(60);
+    if ($('qzSms')) $('qzSms').focus();
+  } catch (e) {
+    qzLoginTip('发短信失败：' + (e && e.message ? e.message : e), true);
+  } finally {
+    QZ_UI.busy = false;
+    if (!QZ_UI.timer && btn) btn.disabled = false;
+  }
+}
+
+async function qzLogin() {
+  if (QZ_UI.busy) return;
+  const phone = ($('qzPhone') && $('qzPhone').value || '').trim();
+  const sms = ($('qzSms') && $('qzSms').value || '').trim();
+  if (!/^1\d{10}$/.test(phone)) { qzLoginTip('手机号要 11 位数字', true); return; }
+  if (!/^\d{4,8}$/.test(sms)) { qzLoginTip('验证码是手机收到的那串数字', true); return; }
+  QZ_UI.busy = true;
+  const btn = $('qzLogin');
+  if (btn) { btn.disabled = true; btn.textContent = '登录中…'; }
+  qzLoginTip('', false);
+  try {
+    const r = await api('/api/qzxy/login', { phone, sms });
+    if (!r || !r.ok) {
+      qzLoginTip((r && r.error) || '登录失败', true);
+      return;
+    }
+    store.set(KEY.qzPhone, phone);
+    if ($('qzSms')) $('qzSms').value = '';
+    // 表单收起来 + 倒计时归零：不然后面那个「60s」会一直挂着
+    qzCancelLogin();
+    toast('已登录趣智校园');
+    // 🔴 两边都要重画：人可能站在账号管理页点的登录，也可能在功能页点
+    //    「去登录」被送过来的。只刷一边的话，另一边还写着「还没登录」。
+    qzStateAt = 0;
+    await qzAccRefresh(true);
+    await renderQzxy();
+  } catch (e) {
+    qzLoginTip('登录失败：' + (e && e.message ? e.message : e), true);
+  } finally {
+    QZ_UI.busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = '登录'; }
+  }
+}
+
+async function qzLogout() {
+  const ok = await askConfirm('退出趣智校园？',
+    '只清本机的登录状态，账号本身不动，下次还要验证码才能登回来。', '退出', true);
+  if (!ok) return;
+  qzLiveStop();
+  QZ_UI.linked = false;
+  QZ_UI.devs = [];
+  QZ_UI.bal = null;
+  QZ_UI.code = null;
+  QZ_UI.codePending = null;
+  QZ_UI.bills = [];
+  try { await api('/api/qzxy/logout'); } catch (e) { /* 清不掉也只是下次要重登 */ }
+  toast('已退出');
+  qzStateAt = 0;
+  await qzAccRefresh(true);
+  await renderQzxy();
+}
+
+/* ------------------------------------------------------------------ 设备 */
+
+async function qzAddDev() {
+  if (QZ_UI.busy) return;
+  const v = await openInput('添加热水器',
+    '设备码是机器上那张码里的 12 位十六进制，不分大小写；也可以直接扫那张码',
+    '设备码', '添加');
+  if (v == null) return;
+  const mac = qzMacFrom(String(v).replace(/[\s:-]/g, ' ')) ||
+              String(v).replace(/[\s:-]/g, '').toUpperCase();
+  if (!/^[0-9A-F]{12}$/.test(mac)) {
+    toast('这不是趣智校园的设备码（应该是 12 位十六进制）', 3000);
+    return;
+  }
+  qzAddDevByMac(mac);
+}
+
+/** 真正去加。扫码和手输的最后一步是同一段 —— 两条路各自写一遍校验，
+ *  迟早有一条会漏（慧生活那边就是扫码和手输各写一份，改一处漏一处）。 */
+async function qzAddDevByMac(macIn) {
+  if (QZ_UI.busy) return;
+  const mac = String(macIn || '').replace(/[\s:-]/g, '').toUpperCase();
+  if (!/^[0-9A-F]{12}$/.test(mac)) {
+    toast('这不是趣智校园的设备码（应该是 12 位十六进制）', 3000);
+    return;
+  }
+  QZ_UI.busy = true;
+  toast('正在查这台设备…');
+  try {
+    const r = await api('/api/qzxy/dev-add', { mac });
+    if (!r || !r.ok) {
+      toast((r && r.error) || '加不上，稍后再试', 4000);
+      return;
+    }
+    if (r.save && r.save !== 'none') {
+      // 存不进本机 = 下次打开就没有这台，必须说出来。
+      toast('加上了，但设备列表存不进本机（' + r.save + '）', 4000);
+    } else {
+      toast('已添加' + (r.dev && r.dev.name ? '：' + r.dev.name : ''));
+    }
+    await renderQzxy();
+  } catch (e) {
+    toast('加不上：' + (e && e.message ? e.message : e), 4000);
+  } finally {
+    QZ_UI.busy = false;
+  }
+}
+
+async function qzRemoveDev(mac) {
+  const one = QZ_UI.devs.filter((x) => String(x.mac || '') === mac)[0];
+  const ok = await askConfirm('移除这台？',
+    (one && one.name ? one.name + '。' : '') + '只是从这台手机上移掉，设备本身和账号都不动，随时能再加回来。',
+    '移除', true);
+  if (!ok) return;
+  try {
+    const r = await api('/api/qzxy/dev-del', { mac });
+    if (!r || !r.ok) { toast((r && r.error) || '没移掉', 3000); return; }
+  } catch (e) {
+    toast('没移掉：' + (e && e.message ? e.message : e), 3000);
+    return;
+  }
+  QZ_UI.devs = QZ_UI.devs.filter((x) => String(x.mac || '') !== mac);
+  qzPaintDevs();
+  toast('已移除');
+}
+
+/* ------------------------------------------------------------------ 使用码 */
+
+/** 读一眼当前生效的使用码。**只读**，不改任何东西。
+ *  🔴 `code === null` 是「还没读到」，`code.got === false` 才是「服务端说
+ *     这人还没有码」。两件事，两句话 —— 混成一句就会把没领过的人写成
+ *     「读不到」，他自己再去领一次反而领不了。 */
+async function qzLoadCode() {
+  let r = null;
+  try {
+    r = await api('/api/qzxy/usecode');
+  } catch (e) {
+    qzCodeTip('使用码没读到：' + (e && e.message ? e.message : e), true);
+    return;
+  }
+  if (!r || !r.ok) {
+    if (r && r.kind === 'auth') { qzExpire((r && r.error) || '登录过期了'); return; }
+    QZ_UI.code = null;
+    qzCodeTip('使用码没读到：' + ((r && r.error) || '未知原因'), true);
+    qzPaintCode();
+    return;
+  }
+  QZ_UI.code = r;
+  qzPaintCode();
+}
+
+function qzCodeTip(msg, bad) {
+  const el = $('qzCodeTip');
+  if (!el) return;
+  if (!msg) { el.hidden = true; el.textContent = ''; el.classList.remove('bad'); return; }
+  el.hidden = false;
+  el.textContent = msg;
+  el.classList.toggle('bad', !!bad);
+}
+
+/** 画使用码那一块。
+ *  三种状态，三句话：
+ *    · 有码      → 大数字 + 「今天还能领取一次」
+ *    · 没领过    → 「还没有使用码」+ 去领
+ *    · 还没读到  → 「——」+ 原因
+ *  另外候选码（`codePending`）在领之前先挂在这儿，带倒计时。 */
+function qzPaintCode() {
+  const v = $('qzCodeV');
+  const st = $('qzCodeState');
+  const pend = QZ_UI.codePending;
+  const c = QZ_UI.code;
+  if (v) {
+    if (pend) {
+      v.textContent = pend.code;
+      v.classList.add('unknown');
+    } else if (!c) {
+      v.textContent = '—';
+      v.classList.add('unknown');
+    } else if (c.got) {
+      v.textContent = String(c.code);
+      v.classList.remove('unknown');
+    } else {
+      v.textContent = '还没有';
+      v.classList.add('unknown');
+    }
+  }
+  if (st) {
+    if (pend) st.textContent = '待领取';
+    else if (!c) st.textContent = '';
+    else if (!c.got) st.textContent = '没领过';
+    else if (c.status === 0) st.textContent = '已停用';
+    else st.textContent = c.canReset ? '今天还能领一次' : '今天领过了';
+  }
+  if (pend) {
+    const left = Math.max(0, 180 - Math.floor((Date.now() - pend.at) / 1000));
+    qzCodeTip(left > 0
+      ? ('换到 ' + pend.code + '，' + left + ' 秒内点「领取这张」才生效' +
+         (pend.remain == null ? '' : '；今天还能换 ' + pend.remain + ' 次'))
+      : '这张候选码过期了，再换一个', left <= 0);
+  }
+}
+
+/** 按钮文案跟着状态走：「重新领取」/「领取这张」。 */
+function qzPaintCodeBtns() {
+  const b = $('qzCodeReset');
+  if (b) b.textContent = QZ_UI.codePending ? '领取这张' : '重新领取';
+  const g = $('qzCodeGen');
+  if (g) g.disabled = !!QZ_UI.busy;
+}
+
+/** 候选码的倒计时。3 分钟是服务端的领取窗口，不是我们编的。
+ *  只改文字，不发请求。 */
+function qzCodeTick() {
+  if (QZ_UI.codeCd) return;
+  QZ_UI.codeCd = setInterval(() => {
+    const p = QZ_UI.codePending;
+    if (!p) { clearInterval(QZ_UI.codeCd); QZ_UI.codeCd = 0; return; }
+    if (Date.now() - p.at > 180000) {
+      QZ_UI.codePending = null;
+      clearInterval(QZ_UI.codeCd);
+      QZ_UI.codeCd = 0;
+    }
+    qzPaintCode();
+    qzPaintCodeBtns();
+  }, 1000);
+}
+
+/** 「重新领取」/「领取这张」。
+ *  🔴 有候选 → 只是把它提交（`set` 才是唯一真正改生效码的一步）。
+ *  🔴 没候选 → 先换再提交，中间问一句：这一步会作废原来的码。 */
+async function qzCodeReset() {
+  if (QZ_UI.busy) return;
+  const pend = QZ_UI.codePending;
+  if (pend) {
+    QZ_UI.busy = true; qzPaintCodeBtns();
+    try {
+      const r = await api('/api/qzxy/usecode-set', { code: pend.code });
+      if (!r || !r.ok) { qzCodeTip((r && r.error) || '没领成，稍后再试', true); return; }
+      QZ_UI.codePending = null;
+      toast('已领取 ' + pend.code);
+      await qzLoadCode();
+    } catch (e) {
+      qzCodeTip('没领成：' + (e && e.message ? e.message : e), true);
+    } finally {
+      QZ_UI.busy = false; qzPaintCodeBtns();
+    }
+    return;
+  }
+  const cur = QZ_UI.code;
+  const ok = await askConfirm('换一张使用码？',
+    (cur && cur.got ? '现在的 ' + cur.code + ' 会作废。' : '') +
+    '澡堂那台机器上要用新码，旧码就进不去了。', '换一张', true);
+  if (!ok) return;
+  QZ_UI.busy = true; qzPaintCodeBtns();
+  qzCodeTip('正在领取…', false);
+  try {
+    const r = await api('/api/qzxy/usecode-gen');
+    if (!r || !r.ok) { qzCodeTip((r && r.error) || '领不到，稍后再试', true); return; }
+    const r2 = await api('/api/qzxy/usecode-set', { code: r.code });
+    if (!r2 || !r2.ok) {
+      qzCodeTip((r2 && r2.error) || '码换出来了但没生效，稍后再试', true);
+      return;
+    }
+    toast('已领取 ' + r.code);
+    await qzLoadCode();
+  } catch (e) {
+    qzCodeTip('领不到：' + (e && e.message ? e.message : e), true);
+  } finally {
+    QZ_UI.busy = false; qzPaintCodeBtns();
+  }
+}
+
+/** 「换一个」：只换候选，**不改生效码**。换出来挂着等确认。 */
+async function qzCodeGen() {
+  if (QZ_UI.busy) return;
+  QZ_UI.busy = true; qzPaintCodeBtns();
+  qzCodeTip('正在换…', false);
+  try {
+    const r = await api('/api/qzxy/usecode-gen');
+    if (!r || !r.ok) { qzCodeTip((r && r.error) || '换不到，稍后再试', true); return; }
+    QZ_UI.codePending = { code: r.code, remain: qzNum(r.remain), at: Date.now() };
+    qzPaintCode();
+    qzPaintCodeBtns();
+    qzCodeTick();
+  } catch (e) {
+    qzCodeTip('换不到：' + (e && e.message ? e.message : e), true);
+  } finally {
+    QZ_UI.busy = false; qzPaintCodeBtns();
+  }
+}
+
+/* ------------------------------------------------------------------ 账单 */
+
+function qzBillTip(msg, bad) {
+  const el = $('qzBillTip');
+  if (!el) return;
+  if (!msg) { el.hidden = true; el.textContent = ''; el.classList.remove('bad'); return; }
+  el.hidden = false;
+  el.textContent = msg;
+  el.classList.toggle('bad', !!bad);
+}
+
+/** `yyyy-MM`，按服务端时区算（它按自然月切）。
+ *  `back` = 往前推几个月（0 = 这个月）。 */
+function qzMonth(back) {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - (back || 0));
+  const m = d.getMonth() + 1;
+  return d.getFullYear() + '-' + (m < 10 ? '0' + m : m);
+}
+
+/** 读账单。按月拉，一次一个月 —— 服务端只接一个月，没有「最近三个月」
+ *  那种参数（Linyu 是自己连发三次再合并的）。
+ *  🔴 一个月拉空了**不代表这个人没消费过**，只代表这个月没有；
+ *     所以第一次进来要连着看三个月，别拿「这个月是空的」直接下结论。
+ *  🔴 金额这里是**元**（字符串 "0.08"），协议层已经转过，别再除 1000。 */
+let qzBillBusy = false;
+async function qzLoadBills(back) {
+  if (qzBillBusy) return;
+  qzBillBusy = true;
+  const started = qzNum(back) || 0;
+  const months = started === 0 ? [0, 1, 2] : [started];
+  const more = $('qzBillMore');
+  try {
+    for (let i = 0; i < months.length; i += 1) {
+      let r = null;
+      try {
+        r = await api('/api/qzxy/bills', { month: qzMonth(months[i]) });
+      } catch (e) {
+        qzBillTip('账单没读到：' + (e && e.message ? e.message : e), true);
+        break;
+      }
+      if (r && r.kind === 'auth') { qzExpire(r.error || '登录过期了'); break; }
+      if (r && r.ok && Array.isArray(r.items)) {
+        const known = {};
+        QZ_UI.bills.forEach((b) => { if (b.id) known[b.id] = 1; });
+        r.items.forEach((b) => {
+          if (!b.id || !known[b.id]) { QZ_UI.bills.push(b); known[b.id] = 1; }
+        });
+      } else if (r && !r.ok) {
+        qzBillTip('账单没读到：' + (r.error || '未知原因'), true);
+        break;
+      }
+    }
+    // 新的在上：服务端按月返回，跨月合并之后要自己按时间倒序
+    QZ_UI.bills.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    QZ_UI.billAt = Date.now();
+    qzPaintBills();
+    qzBillTip('');
+    // 只有拉到「很早以前」才收掉「加载更多」：钱不多的人翻两屏就到头了
+    if (more) more.hidden = QZ_UI.bills.length >= 200;
+  } finally {
+    qzBillBusy = false;
+    if (more) more.disabled = false;
+  }
+}
+
+function qzPaintBills() {
+  const box = $('qzBills');
+  if (!box) return;
+  const brief = $('qzBillBrief');
+  const rows = QZ_UI.bills || [];
+  if (!rows.length) {
+    box.innerHTML = '';
+    if (brief) brief.textContent = '';
+    if (QZ_UI.billAt) qzBillTip('最近三个月还没有消费记录。', false);
+    return;
+  }
+  box.innerHTML = rows.slice(0, 60).map((b) => {
+    const m = qzNum(b.money);
+    const money = m == null
+      ? '<span class="wtbill-money unknown">金额没读到</span>'
+      : '<span class="wtbill-money">¥' + m.toFixed(2) + '</span>';
+    return '<div class="wtbill">' +
+      '<span class="wtbill-main">' +
+      '<span class="wtbill-t1">' + esc(b.desc || '消费') + '</span>' +
+      '<span class="wtbill-t2">' + esc(b.at || '') + '</span>' +
+      '</span>' + money + '</div>';
+  }).join('');
+  if (brief) {
+    const top = rows[0];
+    const m0 = qzNum(top.money);
+    brief.textContent = (m0 == null ? '' : '¥' + m0.toFixed(2) + ' · ') +
+      String(top.at || '').slice(5, 10);
+  }
+}
+
+/* ------------------------------------------------------------------ 开关 */
+
+/** 开阀。
+ *  🔴 一定先问一句：这是**会真的出水、真的按量扣钱**的物理动作，
+ *     而且和「接水」不一样 —— 洗澡热水是按时间流的，点错了没有「几秒钟」。
+ *     `.wtRisk` 那行常驻说明是背景知识，不是这次确认的替代品。 */
+async function qzStart(dev) {
+  if (QZ_UI.busy || !dev || !dev.sn) return;
+  if (QZ_UI.live && QZ_UI.live.sn !== dev.sn) {
+    toast('先把「' + (QZ_UI.live.name || '另一台') + '」停了，一次只能开一台', 3200);
+    return;
+  }
+  const ok = await askConfirm('开阀用水？',
+    (dev.name || '这台热水器') + ' 会真的出水，并按用量从趣智校园余额里扣钱。', '开阀', false);
+  if (!ok) return;
+  QZ_UI.busy = true;
+  qzDevTip('正在开阀，稍等…', false);
+  try {
+    const r = await api('/api/qzxy/start', { sn: dev.sn });
+    if (!r || !r.ok) {
+      const m = (r && r.error) || '开不了';
+      qzDevTip(m, true);
+      toast(m, 3600);
+      return;
+    }
+    QZ_UI.live = {
+      sn: dev.sn,
+      name: dev.name || '',
+      orderNo: r.orderNo || '',
+      t0: Date.now(),
+      autoOff: qzNum(r.autoOff) || 0,
+      money: null,
+    };
+    qzDevTip('');
+    qzPaintDevs();
+    if (r.wait) {
+      // 指令已经发出去了，水可能已经在流 —— **不能说失败**（那会让用户
+      // 再点一次，等于重复下单）。说清楚缺的是什么。
+      toast('已经开了，但还没拿到订单号；停止可能要重试', 4000);
+    } else {
+      toast('开阀了');
+    }
+    qzLivePoll();
+  } catch (e) {
+    const m = '开不了：' + (e && e.message ? e.message : e);
+    qzDevTip(m, true);
+    toast(m, 3600);
+  } finally {
+    QZ_UI.busy = false;
+  }
+}
+
+async function qzStop(dev) {
+  if (QZ_UI.busy || !dev || !dev.sn) return;
+  const live = QZ_UI.live && QZ_UI.live.sn === dev.sn ? QZ_UI.live : null;
+  QZ_UI.busy = true;
+  qzDevTip('正在关阀，稍等…', false);
+  try {
+    const r = await api('/api/qzxy/stop', {
+      sn: dev.sn,
+      orderNo: (live && live.orderNo) || '',
+    });
+    if (!r || !r.ok) {
+      const m = (r && r.error) || '关不上';
+      qzDevTip(m, true);
+      toast(m, 3600);
+      return;
+    }
+    if (!r.closed) {
+      // 没确认到空闲**不等于没关**：保留状态和这颗按钮，让用户能再点一次。
+      qzDevTip((r.why || '还没确认到水停') + '，可以再点一次停止', true);
+      toast((r.why || '还没确认到水停') + '，可以再点一次', 3600);
+      return;
+    }
+    qzDevTip('');
+    qzLiveStop();
+    qzPaintDevs();
+    toast('已关闭');
+    if (r.moved) toast('这笔单已经在别处结束了', 3200);
+    // 关完顺手问一次结算。查不到不是错 —— 服务端出账要时间。
+    if (live && live.orderNo) qzAskMoney(dev.sn, live.orderNo);
+  } catch (e) {
+    const m = '关不上：' + (e && e.message ? e.message : e);
+    qzDevTip(m, true);
+    toast(m, 3600);
+  } finally {
+    QZ_UI.busy = false;
+  }
+}
+
+/** 问这次花了多少钱。`consumeMoney` 的单位是**厘**，协议层已经除过 1000；
+ *  返回 null = 还没出账，这时**什么都不说**，不拿 0 元冒充。 */
+async function qzAskMoney(sn, orderNo) {
+  try {
+    const r = await api('/api/qzxy/consume', { sn, orderNo });
+    if (!r || !r.ok) return;
+    const m = qzNum(r.money);
+    if (m == null) return;
+    if (QZ_UI.live) QZ_UI.live.money = m;
+    toast('这次用了 ¥' + m.toFixed(2), 3200);
+    // 余额变了，顺手重读一次（读不到就保持原样，不清零）。
+    qzLoadHome();
+  } catch (e) { /* 出账慢很正常，不打扰 */ }
+}
+
+/** 出水期间每 5 秒问一次「还在出水吗」。
+ *  🔴 只在**真的看着这一页**时才问：切到别的 tab、App 进后台就跳过这一拍，
+ *     一天的请求量就从 1.7 万次降到几十次。
+ *  🔴 发现水停了**不报错**，只是收起按钮 —— 用户可能自己在机器上按停了。 */
+function qzLivePoll() {
+  qzLiveStopTimer();
+  qzLiveTick();
+  QZ_UI.poll = setInterval(async () => {
+    const l = QZ_UI.live;
+    if (!l) { qzLiveStopTimer(); return; }
+    if (document.hidden || curFeat() !== 'qzxy') return;
+    try {
+      const r = await api('/api/qzxy/using', { sn: l.sn });
+      if (!r || !r.ok) return;
+      if (!r.busy) {
+        const orderNo = l.orderNo;
+        const sn = l.sn;
+        qzLiveStop();
+        qzPaintDevs();
+        if (orderNo) qzAskMoney(sn, orderNo);
+        return;
+      }
+      if (r.orderNo && !l.orderNo) l.orderNo = r.orderNo;
+      qzPaintDevs();
+    } catch (e) { /* 网络抖动：下一拍再问，别打断用户 */ }
+  }, 5000);
+}
+
+/** 秒针。**只改文字，不请求** —— 「正在出水」那个计时如果靠 5 秒一次的
+ *  轮询去刷新，用户会看到 0:00 停在那儿不动，五秒后忽然跳成 0:05，
+ *  看着像卡死了。这一条 setInterval 只碰 `.wtdev-sub` 的 textContent。 */
+function qzLiveTick() {
+  if (QZ_UI.tick) return;
+  QZ_UI.tick = setInterval(() => {
+    if (!QZ_UI.live) { qzLiveStopTick(); return; }
+    const box = $('qzDevs');
+    if (!box) return;
+    box.querySelectorAll('.wtdev-sub').forEach((el) => {
+      el.textContent = qzLiveText();
+    });
+  }, 1000);
+}
+
+function qzLiveStopTick() {
+  if (QZ_UI.tick) { clearInterval(QZ_UI.tick); QZ_UI.tick = 0; }
+}
+
+function qzLiveStopTimer() {
+  if (QZ_UI.poll) { clearInterval(QZ_UI.poll); QZ_UI.poll = 0; }
+}
+
+function qzLiveStop() {
+  qzLiveStopTimer();
+  qzLiveStopTick();
+  QZ_UI.live = null;
+}
+
+/* ------------------------------------------------------------------ 接线 */
+
+if ($('qzSend')) $('qzSend').addEventListener('click', () => { qzSendSms(); });
+if ($('qzLogin')) $('qzLogin').addEventListener('click', () => { qzLogin(); });
+// 2026-11-30：功能页那颗「退出登录」按钮删了（用户要求），退出改从
+// 「我的 → 账号管理 → 趣智校园」那一行走。qzLogout() 本体留着，
+// qzAccTap() 还在用它。
+if ($('qzDevAdd')) $('qzDevAdd').addEventListener('click', () => { qzAddDev(); });
+// 扫码加设备：和慧生活共用同一个浮层和同一台相机（见 WT_SCAN.mode）。
+if ($('qzDevScan')) {
+  $('qzDevScan').addEventListener('click', () => {
+    if (wtScanReady()) wtScanOpen('qzxy');
+    else qzAddDev();
+  });
+}
+if ($('qzCodeReset')) $('qzCodeReset').addEventListener('click', () => { qzCodeReset(); });
+if ($('qzCodeGen')) $('qzCodeGen').addEventListener('click', () => { qzCodeGen(); });
+// 消费记录的收起/展开（2026-11-30 用户要求「加一个可收回的按钮」）。
+// 行为照抄「我的 → 慧生活」那张卡：翻 hidden + aria-expanded，chevron 靠 CSS 转。
+// 额外一条：第一次展开才拉账单 —— 收起状态下那三个月请求是白打的。
+if ($('qzBillToggle')) {
+  $('qzBillToggle').addEventListener('click', () => {
+    const box = $('qzBillBox');
+    const open = box.hidden;
+    box.hidden = !open;
+    $('qzBillToggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+    // 正常情况下上面那句已经拉过了；这里只在「上次拉失败了」时补一次
+    // （billAt 只在拿到响应后才写，所以失败后展开还能再试）。
+    if (open && !QZ_UI.billAt) qzLoadBills(0);
+  });
+}
+if ($('qzBillMore')) {
+  $('qzBillMore').addEventListener('click', (e) => {
+    e.currentTarget.disabled = true;
+    // 「加载更多」按**月份**往前翻，不是翻页 —— 服务端只给了按月查
+    const loaded = QZ_UI.bills.length;
+    const back = 3 + Math.floor(loaded / 30);
+    qzLoadBills(back);
+  });
+}
+// 功能页那颗「去登录」：和慧生活那颗同一个动作 —— 送去账号管理并展开表单。
+if ($('qzGoLogin')) {
+  $('qzGoLogin').addEventListener('click', () => {
+    switchTab('accounts');
+    qzOpenLogin();
+  });
+}
+if ($('qzLoginCancel')) $('qzLoginCancel').addEventListener('click', () => { qzCancelLogin(); });
+// 输完验证码直接回车登录（安卓键盘上的「完成」就是这个键）。
+if ($('qzSms')) {
+  $('qzSms').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); qzLogin(); }
+  });
+}
+// App 回前台时把出水状态对齐一次 —— 后台期间轮询是停着的。
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (!QZ_UI.live) return;
+  if (curFeat() === 'qzxy') qzPaintDevs();
+});
+
 /** Render the verified school-portal entry without claiming unsupported local data. */
 function renderServices() {
   renderCampus();
@@ -17750,8 +19220,10 @@ function warmCommonPages() {
 async function boot() {
   // 本地课表直接使用本机数据；联网服务由 Android 原生层处理。
   // 开机那一行：版本和运行环境只记在本机。
-  appLog('启动 v' + APP_VERSION + ' code ' + APP_CODE + ' ' +
-         (NATIVE ? 'android' : 'web'));
+  // 🔴 记的是 APP_VER_CODE（这次真的会拿去比大小的那个数），
+  //    不然测试版包日志里写的 code 和更新器判据对不上，排查时白绕一圈。
+  appLog('启动 v' + APP_VERSION + ' code ' + APP_VER_CODE + ' ' +
+         (NATIVE ? 'android' : 'web') + ' ch ' + updChannel());
   // 打开次数 +1（求 Star 的时机靠它，见 starAskOnce）。只加一个数字，
   // 不碰别的设置；后台那个隐藏页面走 bgStart，不经过这里，所以不会被算进去。
   CFG.launchN = (CFG.launchN || 0) + 1;
@@ -17762,6 +19234,9 @@ async function boot() {
   applyEnvTexts();
   renderExamView();
   renderSchedule(); renderMe();
+  // 功能页的选择条先画好（还没进这一页也要画）：它的内容不依赖任何网络
+  // 或登录状态，进页面时才画的话，第一次切过去会看到 0 颗胶囊闪一下。
+  setFeat(curFeat());
   renderCalendar();                          // 纯本地算，零成本，开机就画好
   // 校历的学期头可点（0.33.0）。#calBody 这个元素本身不随重画换掉
   // （换的只是 innerHTML），所以挂一次就够 —— 挂在里面会越积越多。

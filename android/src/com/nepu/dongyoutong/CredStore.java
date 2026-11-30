@@ -82,6 +82,15 @@ public final class CredStore {
      * 🔴 这里面有**登录凭据**（token 等同于一张长期门票），必须加密存。
      */
     private static final String FIELD_WATER = "water.state";
+    /**
+     * 趣智校园（洗澡热水）：整段 JSON（loginCode + userId/accountId/projectId +
+     * 手机号 + 绑过的设备列表）。
+     *
+     * 🔴 `loginCode` 就是一张长期门票，另外还有**明文密码的 MD5 后 10 位**
+     *    要一起存（改密码时才用得上）—— 所以和 water.state 同样必须加密存，
+     *    走同一份 savePlain，别另抄一份加解密。
+     */
+    private static final String FIELD_QZXY = "qzxy.state";
     private static final String SALT = "cred.salt";
     private static final String KEY_ALIAS = "hangyuantong.cred.v1";
     private static final String TRANSFORM = "AES/GCM/NoPadding";
@@ -152,6 +161,30 @@ public final class CredStore {
 
     public static void clearWater() {
         clearField(FIELD_WATER);
+    }
+
+    // ---- 趣智校园（宿舍洗澡热水）----
+    // 和慧生活同一套：存整段 JSON，走 savePlain（Keystore → 软件密钥两级）。
+
+    /** 空串表示成功，其余为 soft 或 fail: 原因。 */
+    public static String saveQzxy(String json) {
+        if (json == null || json.isEmpty()) return "fail: 没有可存的数据";
+        return savePlain(FIELD_QZXY, json);
+    }
+
+    /** 取回 JSON。解不开返回空串（当作没登录），绝不把异常抛给 JS。 */
+    public static String loadQzxy() {
+        return loadPlain(FIELD_QZXY);
+    }
+
+    /** "none" / "ok" / "broken"，给界面区分「没登录」和「存着但解不开」。 */
+    public static String qzxyState() {
+        if (readBlob(FIELD_QZXY).isEmpty()) return "none";
+        return loadPlain(FIELD_QZXY).isEmpty() ? "broken" : "ok";
+    }
+
+    public static void clearQzxy() {
+        clearField(FIELD_QZXY);
     }
 
     private static String saveInto(String field, String user, String pass) {

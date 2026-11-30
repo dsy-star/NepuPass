@@ -60,26 +60,46 @@ py tools/check_release_tree.py
 
 ## 改版本号
 
-一次发版要同时改三个文件、六个值，缺一个构建脚本就会拒绝执行（这是有意的门槛）：
+版本号只在 `web/app.js` 里写一处，其余地方都从它读：
 
-1. `android/build_apk.py`：`VERSION_NAME` / `VERSION_CODE`
-2. `web/app.js`：`APP_VERSION` / `APP_CODE`
-3. `android/src/com/nepu/dongyoutong/MainActivity.java`：`UA_TAG` 的版本后缀
+1. `web/app.js`：`APP_VERSION` / `APP_CODE` / `APP_CHANNEL` / `APP_BETA_SEQ`
+2. `android/src/com/nepu/dongyoutong/MainActivity.java`：`UA_TAG` 的版本后缀
+
+`android/build_apk.py` 和 `tools/make_update_json.py` 都直接读 `web/app.js`，不再各存一份。原来那两个文件里的 `VERSION_NAME` / `VERSION_CODE` 已经删掉了 —— 两边各写一遍时，「核对」只能抓住不一致，抓不住「两边一起改错」。
 
 涨号规则：有新功能才动第二位，末位归零（0.1.x → 0.2.0）；只修问题就动末位（0.1.6 → 0.1.7）。`APP_CODE` 只增不减，更新检查比的是它，不是版本号字符串。
 
-更新清单里的 `version` / `code` 由脚本从 `web/app.js` 读，不用手改。本版改了什么写在 `RELEASE-NOTES.md` 对应版本下，以「- 」开头的行会被抄进清单，显示在更新弹层里。
+本版改了什么写在 `RELEASE-NOTES.md` 对应版本下，以「- 」开头的行会被抄进清单，显示在更新弹层里。
+
+### 测试版
+
+`APP_CHANNEL` 决定这个包走哪条通道，`APP_BETA_SEQ` 是同一版号下的第几个测试版：
+
+| 要发的包 | `APP_VERSION` | `APP_CODE` | `APP_CHANNEL` | `APP_BETA_SEQ` | tag |
+| --- | --- | --- | --- | --- | --- |
+| 正式版 0.2.2 | `0.2.2` | `2040` | `'stable'` | `0` | `v0.2.2` |
+| 0.2.2 测试版 v2 | `0.2.2` | `2040` | `'beta'` | `2` | `v0.2.2-beta2` |
+
+**`APP_CODE` 的号码段**：正式版必须是 10 的倍数（这个数叫 band），测试版占 band 下面那九个号（`band - 10 + 序号`）。表里那行测试版实际写进 APK 的 versionCode 是 **2032**，同时满足两件事：比已装的 0.2.1（2030）新，比同版正式版（2040）旧。写成 `band + 序号` 就会得到 2041~2049，反而比自己的正式版大 —— 正式版发出去没人升级，更新器还会把正式版用户往回推。
+
+序号只能是 1~9；要 v10 说明这一轮改动该发正式版了。
+
+**用户怎么切**：设置 →「检查更新」→ **在标题「检查更新」上连点五次**（一秒内），多出来一排「更新通道」，两档：正式版 / 测试版。正式版包里可以选「测试版」（会先收到还没正式发布的包），选回「正式版」就只收正式版本。测试版包强制走测试通道，不给切 —— 它的版本码就排在测试段里，退回去等于版本倒退。
+
+这条通道默认是**藏着的**，界面上没有任何入口、提示或箭头。解锁一次之后永久记住（存在 `CFG.updChannelShown`），以后打开就直接显示。
 
 ## 发版与自动更新
 
-打一个 `v<版本>` 的 tag 推上去，`.github/workflows/release.yml` 会：
+打 tag 推上去，`.github/workflows/release.yml` 会构建、签名、推清单、建 Release：
 
-1. 在 Windows runner 上构建并签名（`build_apk.py` 里的工具链是 `.exe`）
-2. 生成更新清单，推 `gh-pages` 分支（Pages 与 jsDelivr 都读这一份）
-3. 把 APK 发到 GitHub Release
-4. 核对 tag 与包里的版本号，对不上就停
+| tag | 清单写到 | Release |
+| --- | --- | --- |
+| `v0.2.2` | gh-pages 根目录 | 正常发布 |
+| `v0.2.2-beta2` | gh-pages 的 `beta/` 目录 | 标 `prerelease`（`/releases/latest` 会跳过） |
 
-仓库需要 `DONGYOU_KEYSTORE_B64`、`DONGYOU_KS_PASS` 两个 Secrets，可选 `DONGYOU_KEY_ALIAS`。**签名证书必须和已发布的一致**，换了签名用户就没法覆盖升级。
+两条通道的清单**永远并存**：正式版用户读根目录的 `version.json`，测试版用户读 `beta/version.json`。工作流每次发版都把另一条通道整套搬过来，只换自己那份。tag 和包里算出的通道/版本对不上就直接停。
+
+仓库需要 `DONGYOU_KEYSTORE_B64`、`DONGYOU_KS_PASS` 两个 Secrets，可选 `DONGYOU_KEY_ALIAS`。**签名证书必须和已发布的一致**，换了签名用户就没法覆盖升级 —— 测试版和正式版共用同一把钥匙，否则测试版用户装不回正式版。
 
 完整流程、线路选择、注意事项见 [`docs/GITHUB-UPDATE.md`](docs/GITHUB-UPDATE.md)。
 

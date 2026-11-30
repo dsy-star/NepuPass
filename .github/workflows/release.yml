@@ -1,10 +1,18 @@
 name: 发版
 
-# 打一个 `v0.1.1` 这样的 tag 就发一版：出包 → 推 更新清单+安装包 到 gh-pages → 建 Release。
+# 打 tag 就发一版：出包 → 推 更新清单+安装包 到 gh-pages → 建 Release。
 #
-# 为什么这么绕（App 读清单、安装包从 Pages 下）：
-#   ① 检查更新读的是一份**静态 JSON**（web/app.js 的 UPD_STABLE），不是 GitHub API ——
-#      API 要 token、有速率限制，校网里也常连不上。
+# 两种 tag：
+#   v0.1.12         正式版，清单写 gh-pages 的**根目录**
+#   v0.1.12-beta2   测试版，清单写 gh-pages 的 **beta/ 子目录**
+#
+# 🔴 为什么是两个目录、而不是一份清单加个字段：
+#    正式版用户读根目录的 version.json，测试版用户读 beta/ 那份。
+#    合成一份的话，所有正式版用户都会收到还没验证的包 —— 那不是功能是事故，
+#    而且发出去收不回来（用户的 App 已经按清单下载了）。
+# 🔴 为什么这么绕（App 读清单、安装包从 Pages 下）：
+#   ① 检查更新读的是一份**静态 JSON**（web/app.js 的 UPD_STABLE / UPD_BETA），
+#      不是 GitHub API —— API 要 token、有速率限制，校网里也常连不上。
 #   ② 安装包不放 Release 下载链接：github.com 在国内时通时断，
 #      而 GitHub Pages 和 jsDelivr 都能连（清单里 apk / apk_cn 就是这两个入口）。
 #      Release 里仍然挂一份，那是**留档**，不是主要下载路径。
@@ -12,6 +20,7 @@ name: 发版
 # 🔴 必须 windows 跑：android/build_apk.py 找的是 aapt2.exe / zipalign.exe / d8.jar
 #    这套 Windows 名字，换 ubuntu 会直接卡在 check_env。
 # 🔴 签名必须是同一把钥匙：换钥匙的包装不上去（Android 只允许同签名的升级）。
+#    测试版和正式版共用这把钥匙 —— 不然测试版用户装不回正式版。
 
 on:
   push:
@@ -24,7 +33,9 @@ env:
   PYTHONUTF8: "1"
 
 concurrency:
-  group: release-${{ github.ref }}
+  # 所有发版串成一条队。2026-11-30 改成全局而不是按 ref：
+  # 现在两条通道要合并写 gh-pages，并发跑会互相把对方的目录冲掉。
+  group: release-pages
   cancel-in-progress: false
 
 jobs:
@@ -68,44 +79,135 @@ jobs:
           DONGYOU_KEY_ALIAS: ${{ secrets.DONGYOU_KEY_ALIAS || 'dongyoutong' }}
         run: python android/build_apk.py --clean
 
+      # 清单和安装包落在哪个目录，由 app.js 里的 APP_CHANNEL 决定：
+      # 正式版 → pub/，测试版 → pub/beta/。这里把它的输出读回来。
       - name: 生成更新清单
         id: pub
         shell: bash
         run: |
           set -euo pipefail
           eval "$(python tools/make_update_json.py --out pub)"
-          # 🔴 tag 和包里的版本号必须一致：清单里的安装包地址是按版本号拼的，
-          #    对不上就是发了一份指向 404 的清单，而 App 会照它去下。
-          if [ "v$VERSION" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::tag 是 ${GITHUB_REF_NAME}，包里却是 $VERSION —— 版本号没改全（RELEASE-NOTES.md 开头那四个文件六个值）"
+          # 🔴 tag 和包里记的通道/版本必须一致：清单里的安装包地址是按
+          #    tag 和版本号拼的，对不上就是发了一份指向 404 的清单，而 App 会照它去下。
+          if [ "$TAG" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag 是 ${GITHUB_REF_NAME}，包里算出的是 $TAG —— 版本号或通道没改全"
+            echo "::error::正式版打 v<版本>，测试版打 v<版本>-beta<序号>；见 RELEASE-NOTES.md 开头"
             exit 1
           fi
-          { echo "version=$VERSION"; echo "apk=$APK"; } >> "$GITHUB_OUTPUT"
+          if [ "$CHANNEL" = "beta" ] && [ "$SEQ" = "0" ]; then
+            echo "::error::app.js 是 APP_CHANNEL='beta' 但 APP_BETA_SEQ=0 —— 测试版必须有序号"
+            exit 1
+          fi
+          if [ "$CHANNEL" = "stable" ] && [ "$SEQ" != "0" ]; then
+            echo "::error::app.js 是 APP_CHANNEL='stable' 但 APP_BETA_SEQ=$SEQ —— 正式版必须归零"
+            exit 1
+          fi
+          LABEL="$VERSION"
+          [ "$SEQ" != "0" ] && LABEL="$VERSION v$SEQ"
+          {
+            echo "channel=$CHANNEL"
+            echo "version=$VERSION"
+            echo "seq=$SEQ"
+            echo "code=$CODE"
+            echo "tag=$TAG"
+            echo "label=$LABEL"
+            echo "apk=$APK"
+            echo "out=$OUT"
+          } >> "$GITHUB_OUTPUT"
+
+      # gh-pages 上永远同时存在两套东西：根目录（正式版）+ beta/（测试版）。
+      # 这一次只换自己那套，另一套原样搬过来。所以先把它取回来。
+      - name: 取回现有 gh-pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          OLD="$RUNNER_TEMP/pages_old"
+          mkdir -p "$OLD"
+          # 第一次发版时这个分支还不存在，fetch 失败是正常的，不当错误。
+          if git fetch --depth=1 origin gh-pages 2>/dev/null; then
+            git archive FETCH_HEAD | tar -x -C "$OLD"
+            echo "取回成功：$(ls -A "$OLD" | tr '\n' ' ')"
+          else
+            echo "::notice::远端还没有 gh-pages 分支，这次是首次发布"
+          fi
+
+      - name: 合并两条通道
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.pub.outputs.channel }}
+          OUT: ${{ steps.pub.outputs.out }}
+        run: |
+          set -euo pipefail
+          OLD="$RUNNER_TEMP/pages_old"
+          NEW="$RUNNER_TEMP/pages_new"
+          rm -rf "$NEW"
+          mkdir -p "$NEW"
+
+          if [ "$CHANNEL" = "beta" ]; then
+            # 发测试版：根目录（正式版那套）整个照抄，别动。
+            for f in version.json index.html .nojekyll; do
+              if [ -f "$OLD/$f" ]; then cp "$OLD/$f" "$NEW/"; fi
+            done
+            for f in "$OLD"/dongyoutong-*.apk; do
+              if [ -f "$f" ]; then cp "$f" "$NEW/"; fi
+            done
+            if [ -f "$NEW/version.json" ]; then
+              echo "保留正式版清单：$(python -c "import json,sys;d=json.load(open(sys.argv[1],encoding='utf-8'));print(d['version'],d['code'])" "$NEW/version.json")"
+            else
+              echo "::warning::还没有正式版清单，beta/ 先单独存在（正式版用户读根目录会 404）"
+            fi
+            mkdir -p "$NEW/beta"
+            cp -r "$OUT"/. "$NEW/beta/"
+          else
+            # 发正式版：beta/ 整个照抄，别动。
+            if [ -f "$OLD/beta/version.json" ]; then
+              mkdir -p "$NEW/beta"
+              cp -r "$OLD/beta/." "$NEW/beta/"
+              echo "保留测试版清单：$(python -c "import json,sys;d=json.load(open(sys.argv[1],encoding='utf-8'));print(d['version'],d['code'],'v%s'%d.get('seq',0))" "$NEW/beta/version.json")"
+            else
+              echo "::notice::这次没有可保留的测试版清单"
+            fi
+            cp -r "$OUT"/. "$NEW/"
+          fi
+
+          echo "--- 将要发布的内容 ---"
+          find "$NEW" -type f | sed "s|$NEW/||" | sort
 
       - name: 发布清单到 gh-pages
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LABEL: ${{ steps.pub.outputs.label }}
         run: |
           set -euo pipefail
-          cd pub
+          NEW="$RUNNER_TEMP/pages_new"
+          cd "$NEW"
           git init -q -b gh-pages
           git add -A
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -qm "publish v${{ steps.pub.outputs.version }}"
-          # 每次都从头写（-f）：历史里堆几十个几百 KB 的 APK 只是垃圾，
-          # 老版本要留档的部分在 Release 里。
+              commit -qm "publish $LABEL"
+          # 🔴 每次仍是从头写（-f）：历史里堆几十个几百 KB 的 APK 只是垃圾，
+          #    老版本要留档的部分在 Release 里。两条通道都保住，靠的是上一步
+          #    把另一条通道的目录搬了过来，而不是靠保留 git 历史。
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
 
       - name: 建 Release（留档）
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ steps.pub.outputs.channel }}
+          LABEL: ${{ steps.pub.outputs.label }}
+          OUT: ${{ steps.pub.outputs.out }}
         run: |
           set -euo pipefail
+          EXTRA=""
+          # 测试版标成 prerelease：GitHub 的 /releases/latest 会跳过它，
+          # 免得新来的人在 Releases 页面上把试验品当成当前版本。
+          if [ "$CHANNEL" = "beta" ]; then EXTRA="--prerelease"; fi
           gh release create "${{ github.ref_name }}" \
             "android/dist/${{ steps.pub.outputs.apk }}" \
-            -F pub/notes.md \
-            -t "东油通 ${{ steps.pub.outputs.version }}" \
+            -F "$OUT/notes.md" \
+            -t "东油通 $LABEL" \
+            $EXTRA \
             --verify-tag

@@ -1106,6 +1106,14 @@ body::after {
   background: var(--surface, #fff); color: var(--accent); font-weight: 600;
   box-shadow: 0 2px 7px rgba(15, 30, 55, .12);
 }
+/* 更新通道那一段只有两档（正式版 / 测试版），三列的栅格会把字挤成一团。
+   单独一个两列版本，别去动 .upd-freq —— 间隔那一排是真三档。 */
+.upd-freq.upd-freq-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* 通道下面那句说明：告诉用户「切过去会收到什么」。
+   这一行是这一页最需要被读的一句话 —— 切到测试版不是纯赚，所以别写灰还缩得很小。 */
+.upd-channel-note {
+  margin-top: 10px; color: var(--sub); font-size: 12.5px; line-height: 1.55;
+}
 .upd-settings-actions { margin-top: 56px; }
 .upd-settings-actions .btn { width: 100%; min-height: 52px; }
 .rowico {
@@ -1621,6 +1629,73 @@ body::after {
   box-shadow: 0 1px 2px rgba(23, 54, 102, .10),
               0 6px 14px -8px rgba(30, 74, 150, .45);
 }
+
+/* ==================================================================
+   功能页的「胶囊式功能选择」（2026-11-29）
+   ------------------------------------------------------------------
+   用户原话：「红色框圈出来的通知去掉，改成胶囊式的功能选择，目前只有一个
+   功能，只显示惠生活……如果两个，则两个功能一个占 50%，最多三个，超过三个
+   的左右滑动进行选择」。
+   ⇒ 1 个占满、2 个各半、3 个各三分之一，第 4 个起改成横向滑动。
+
+   🔴 为什么「≤3 平分、>3 滑动」不靠 JS 算宽度：`flex: 1 1 0` 本身就是
+      「把剩下的空间等分」，不管里面是 2 颗还是 3 颗都对。只在超过 3 颗时
+      用 `[data-many]` 把 `flex` 换成 `0 0 auto`（按内容宽、不压缩），
+      横向溢出交给这一条自己的 `overflow-x` —— 这样以后加功能，
+      **CSS 一个字都不用动**，`FEATS` 里多写一项就行。
+   🔴 外壳形状跟考试页那个 `.seg`（app.css:1592）是同一套「凹槽」：
+      半透明白 + 一道内阴影，选中的那颗才像从槽里浮起来。
+      圆角用 `--r-chip`（胶囊）而不是 `--r-ctl`：这一条是**功能导航**，
+      不是「同一份数据的两个面」，形状上就该和按钮区分开。
+   🔴 高度 40px（4 + 32 + 4）。它换掉的是原来那张两行说明卡（约 66px
+      含卡间距），所以这一页「一屏装下」的余量反而多了 26px ——
+      别把这里加高去「显得大气」，这一页是全书余量最小的一页。
+   ================================================================== */
+.featseg {
+  flex: 0 0 auto;
+  display: flex; gap: 4px;
+  margin: 0 16px 10px;
+  padding: 4px;
+  border-radius: var(--r-chip);
+  background: rgba(255, 255, 255, .52);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  backdrop-filter: blur(12px) saturate(160%);
+  box-shadow: inset 0 1px 2px rgba(23, 54, 102, .07),
+              inset 0 0 0 .5px rgba(255, 255, 255, .7);
+  overflow-x: auto; scrollbar-width: none;
+}
+.featseg::-webkit-scrollbar { display: none; }
+@media (prefers-color-scheme: dark) {
+  .featseg { background: rgba(255, 255, 255, .05);
+             box-shadow: inset 0 1px 2px rgba(0, 0, 0, .5),
+                         inset 0 0 0 .5px rgba(255, 255, 255, .05); }
+}
+.featseg-b {
+  /* min-width: 0 是必须的：`flex: 1 1 0` 的默认 `min-width: auto` 会
+     让长名字顶住不缩，三颗里有一颗叫「惠生活充值」就整条溢出。 */
+  flex: 1 1 0; min-width: 0;
+  height: 32px; padding: 0 10px;
+  border: 0; border-radius: var(--r-chip);
+  background: transparent; color: var(--sub);
+  font-family: inherit; font-size: 13px; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 第 4 颗起：不再等分，各按内容宽排开，整条左右滑（用户 2026-11-29 的规矩）。
+   左右留 10px 是触控下限的一半 —— 两颗字的 chip 也有 44px 宽。 */
+.featseg[data-many] .featseg-b { flex: 0 0 auto; padding: 0 14px; }
+.featseg-b.on {
+  background: var(--card); color: var(--accent); font-weight: 600;
+  box-shadow: 0 1px 2px rgba(23, 54, 102, .10),
+              0 6px 14px -8px rgba(30, 74, 150, .45);
+}
+@media (prefers-color-scheme: dark) {
+  .featseg-b.on { background: rgba(255, 255, 255, .13); }
+}
+
+/* 功能面板：一个功能一块，只有选中那块显示。
+   `hidden` 只由 `setFeat()` 管 —— 里面的 `#wtNeedLogin` / `#waterOn`
+   各自还有自己的显隐（登没登录），两套混在一起会出「没登录却被切出来」。 */
+.featpane[hidden] { display: none; }
 
 /* 取某一学期考试时的提示。不用转圈动画：教务系统一次要好几秒，
    一行字比转圈更让人安心（知道它在干什么，而不是卡死了）。 */
@@ -2371,6 +2446,11 @@ body::after {
 /* 右边留出 ✕ 的位置：标题最长也就「发现新版本 0.38.0」，不让它钻到按钮底下。 */
 .sh-title { min-width: 0; font-size: 17px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; margin: 0 0 3px; padding-right: 40px; }
 .sh-sub { font-size: 13px; color: var(--sub); margin: 0 0 16px; }
+/* 「检查更新」的标题是暗门的敲击区（连点五次解锁更新通道，2026-11-30）。
+   标题本身看着就是一行普通大字，但手指连点会选中文字、弹出选区手柄，
+   那一排蓝色高亮能把暗门直接暴露出去 —— 所以这里禁掉选中、禁掉长按菜单，
+   顺手去掉 iOS 三百毫秒的点击延迟。 */
+#updTitle { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
 /* 学期 chip 行（课表页「跳到第几周」弹层顶部，2026-10-31）。
    不复用 `.chips`：那个类自带 `padding: 2px 0 12px`，是给页面里横滑列表的，
    套进弹层会多出一截下边距，把下面的周次格子往下推。 */
@@ -3580,6 +3660,20 @@ body::after {
 .cpchev { transition: transform .18s ease; }
 #cpAppsToggle[aria-expanded="true"] .cpchev { transform: rotate(90deg); }
 #wtBillOpen[aria-expanded="true"] .cpchev { transform: rotate(90deg); }
+#qzBillToggle[aria-expanded="true"] .cpchev { transform: rotate(90deg); }
+
+/* 2026-11-30：`.todohd` 是 div 的形状，趣智校园的消费记录把它做成了
+   <button>（整行都能点开）。不重置就会出现浏览器默认的灰底、灰框、
+   字变小、标题居中 —— 和旁边三张卡一眼看得出不是一套。 */
+.qzbill-hd {
+  width: 100%; box-sizing: border-box;
+  padding: 0; border: 0; background: none;
+  font-family: inherit; text-align: left; color: inherit;
+  min-height: 32px;
+}
+.qzbill-hd:active { opacity: .55; }
+.qzbill-hd .todotitle { font-size: 15px; font-weight: 600; }
+.qzbill-hd .v { font-size: 13px; }
 
 /* 办事入口这张卡要自己带内边距。`.card` 默认 padding 是 0 —— 别的卡片靠
    `.row` 自己撑（padding 13px 15px），这里装的是「标题 + 说明 + 网格」，
@@ -4435,6 +4529,11 @@ body::after {
 .wtadd-hd .wt-ico { width: 34px; height: 34px; }
 .wtadd-hd .wt-ico svg { width: 28px; height: 28px; padding: 5px; }
 
+/* 2026-11-30：趣智校园的设备卡头现在是「添加」标签 + 扫码 + 手输两颗图标。
+   上面那个 2px 的 gap 是给「添加」+ 一颗图标算的；两颗并排时挤在一起，
+   手指分不清按的是哪一个。这里只加这一个差距，不动别的东西。 */
+.wtadd-hd .wt-ico + .wt-ico { margin-left: 6px; }
+
 /* 0.40.0：直饮水「还没连上」的那一行。放在这一页最上面，比塞在四张卡里
    各说一遍省 60 多像素 —— 也更好读：一个原因，一个动作。 */
 .wtoff {
@@ -4842,9 +4941,15 @@ body::after {
 /* 0.38.0：这一页要真的一屏装下（0.37.0 是「差 9px，靠 24px 余量过」）。
    卡间距从 9 收到 7 —— 只动这一页，别的页本来就没超。 */
 #page-campus .card { margin-bottom: 6px; }
-/* 卡片之间的间距收紧一档，但最后一张不要再顶出一条空档（滚到底会多一截白） */
+/* 卡片之间的间距收紧一档，但最后一张不要再顶出一条空档（滚到底会多一截白）
+   2026-11-29：功能页内容整体包进了 `.featpane`（胶囊选择器那一层），
+   原来的 `.scroll > .card:last-child` 再也匹配不到 —— 实测最后一张卡
+   的 margin-bottom 从 2px 变回 6px。所以这里两套结构都写上：
+   旧写法留给没包壳的页面，`.featpane` 那两行是真的在用的。 */
 #page-campus .scroll > .card:last-child,
-#page-campus .scroll > div:last-child > .card:last-child { margin-bottom: 2px; }
+#page-campus .scroll > div:last-child > .card:last-child,
+#page-campus .featpane > .card:last-child,
+#page-campus .featpane > div:last-child > .card:last-child { margin-bottom: 2px; }
 
 /* 消费记录这张卡不再用 `.wtpad`（行要铺满卡宽），里面的明细自己给内边距 */
 .wtboxin { padding: 0 16px 8px; }
@@ -5069,8 +5174,9 @@ body::after {
 /* 一级页统一标题尺度；功能页头右侧给 44px 图标留出与卡片边缘一致的视觉间距。 */
 #page-campus > .pagehead { padding-left: 16px; padding-right: 8px; }
 #page-campus > .pagehead h1 { font-size: 34px; letter-spacing: -.9px; }
-#page-campus > .scroll > .card:first-child { padding: 12px 16px; }
-#page-campus > .scroll > .card:first-child .sub { margin: 0; line-height: 1.5; }
+/* 2026-11-29：这两条是给原来那张说明卡（`.scroll > .card:first-child`）量的
+   内边距。说明卡已经换成胶囊选择器，`.scroll` 的第一个孩子现在是 `.featpane`，
+   这两条永远匹配不上，撤掉免得以后有人照着它算高度。 */
 
 /* 行按钮比原卡片内缩进各收 2px，并扣除总缩进宽度，避免右侧被卡片裁切。 */
 .card > .row { width: calc(100% - 12px); margin-left: 6px; margin-right: 6px; }

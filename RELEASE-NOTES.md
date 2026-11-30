@@ -9,18 +9,38 @@ Pages 下载页直接显示这几句。所以**写人话，一句一件事**，�
    写 `**校外也能连**` 页面上就真的出现两个星号 —— 想强调就把话说清楚，
    不要用 `**`、`[链接]()`、`#` 这些。
 
-🔴 发版时版本号要**同时**改三个文件、六个值，缺一个打包脚本就直接拒绝执行（有意的门槛）：
-   ① `android/build_apk.py`：`VERSION_NAME` / `VERSION_CODE`
-   ② `web/app.js`：`APP_VERSION` / `APP_CODE`
-   ③ `MainActivity.java`：`UA_TAG` 里的版本后缀（浏览器端据此识别版本，漏改会让日志里的号对不上）
+🔴 发版时要改的是**一个文件四个值**（`web/app.js`），外加 `MainActivity.java` 里的 UA 后缀。
+   `android/build_apk.py` 和 `tools/make_update_json.py` 都直接读 `web/app.js`，不再各写一份：
 
-   更新清单里的 `version`/`code` 由 `tools/make_update_json.py` 从 `web/app.js`
-   读出来，不用手改；tag 必须写成 `v<version>`，工作流会核对，对不上就停。
+   ① `web/app.js`：`APP_VERSION` / `APP_CODE` / `APP_CHANNEL` / `APP_BETA_SEQ`
+   ② `MainActivity.java`：`UA_TAG` 里的版本后缀（浏览器端据此识别版本，漏改会让日志里的号对不上）
+
+   清单里的 `version`/`code`/`seq` 全由 `tools/make_update_json.py` 算，不用手改。
+   tag 必须和工作流算出来的一致：正式版 `v<version>`，测试版 `v<version>-beta<seq>`。
+
+🔴 正式版 / 测试版怎么选（2026-11-30 加的测试通道）：
+
+   | 要发的包        | APP_CHANNEL | APP_BETA_SEQ | APP_CODE | tag              |
+   | --------------- | ----------- | ------------ | -------- | ---------------- |
+   | 正式版 0.2.2    | 'stable'    | 0            | 2040     | v0.2.2           |
+   | 0.2.2 测试版 v2 | 'beta'      | 2            | 2040     | v0.2.2-beta2     |
+
+   正式版的 `APP_CODE` 必须是 10 的倍数（band），测试版实际写进 APK 的
+   versionCode 是 `band - 10 + seq`（上表那行 = 2032），
+   这样它同时「比已装的新」和「比同版正式版旧」。
+   写成 `band + seq` 会得到 2041~2049，比自己的正式版还大 —— 正式版就没人升级了。
+
+   序号只能 1~9。测试版清单写到 gh-pages 的 `beta/` 目录，正式版在根目录，
+   两份永远并存；工作流每次把另一条通道整套搬过来，只换自己那份。
 
 🔴 版本号怎么涨（2026-11-02 用户问「为什么从 0.39.2 变成 0.40.2」）：
    有新功能才动第二位，且**末位归零**（0.39.x → 0.40.0）；
    只修问题就动末位（0.40.0 → 0.40.1）。0.39.2 直接跳到 0.40.2 是错的，
    「加了功能又顺手改了两处」不是涨两位的理由。
+
+## 0.2.1
+
+- 添加对趣智校园的支持，同时修复了一些已知问题
 
 ## 0.1.11
 

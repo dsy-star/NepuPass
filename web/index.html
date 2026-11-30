@@ -451,350 +451,508 @@
       </button>
     </header>
 
+    <!-- 胶囊式功能选择（2026-11-29）。
+         这里原来是一张说明卡（「查看饮水余额与消费记录，管理饮水设备…」），
+         用户要求把它换成功能选择条：一个功能占满、两个各 50%、最多三个并排、
+         超过三个左右滑动。按钮由 `renderFeatSeg()` 按 `FEATS` 现画，HTML 里
+         只留这个空壳 —— 以后接第二个功能只改 `FEATS`，这行一个字都不用动。
+         🔴 为什么放在 `.scroll` **外面**：它是「换整个内容区」的开关，不是内容
+            的一部分，跟着内容一起滚上去就成了「滚到底才看得见怎么切功能」。
+            和学习页那排 chip（`.exnav`，index.html:188）同一个位置、同一个道理。 -->
+    <div class="featseg" id="featSeg" role="tablist" aria-label="功能"></div>
+
     <div class="scroll">
-      <div class="card"><p class="sub">查看饮水余额与消费记录，管理饮水设备，并使用积分和每日任务。</p></div>
 
-      <!-- 没登慧生活时的一句话。登录表在「我的 → 账号管理 → 慧生活账号」。 -->
-      <div class="card wtpad" id="wtNeedLogin" hidden>
-        <!-- 标题和副标题都带 id：这条卡有两种情形 —— 「没登过」和「这次没读到
-             登录状态」（网络/服务端挂了）。后者说成「还没登录」是错的：
-             人明明登过，照着去登一遍又被同样的错挡住。 -->
-        <h2 id="wtNeedTitle">还没登录慧生活</h2>
-        <p class="sub" id="wtNeedSub">接水、余额、积分任务都要先登录。</p>
-        <button class="btn primary block" id="wtGoLogin">去登录</button>
-      </div>
+      <!-- ---------- 功能面板：惠生活798 ----------
+           以后加第二个功能就再放一个 `.featpane`，`data-feat` 对上 `FEATS` 里的 id。
+           🔴 面板的 `hidden` **只由 `setFeat()` 管**。里面的 `#wtNeedLogin` /
+              `#waterOn` 各自还有自己的显隐逻辑（登没登录、读没读到），
+              两套混在一起就会「没登录却被切功能切出来」—— 所以必须多这一层壳。 -->
+      <div class="featpane" id="featWater" data-feat="water" role="tabpanel" aria-labelledby="featB_water">
 
-
-      <!-- ---------- 已登录：余额 + 设备列表 ---------- -->
-      <div id="waterOn" hidden>
-        <!-- 0.40.0：**一句话只说了这件事一次**。
-             余额、消费记录、积分、今日任务四块各自有一句「没读到：要用
-             「设备登录」那个账号才能查……」，四句说的是同一个原因，各占
-             22~56px，加起来近百像素 —— 真机上这一页要滑 50px 就差在这里。
-             现在只在这一页顶上留一行，说明「去哪登、登完能看什么」，
-             四张卡里的重复解释撤掉（各自的错误仍会显示，只是不再重复原因）。 -->
-        <p class="tip note wtoff" id="wtOffNote" hidden></p>
-
-        <!-- 登录过期：和校园页那张「门户过期」同一个思路 ——
-             数据照常显示，只标一下它可能不是最新的，别整块藏起来。 -->
-        <div class="card warncard" id="wtExpired" hidden>
-          <!-- 🔴 必须说清是哪个账号过期了。两个账号各管一半，只写「登录过期了」，
-               用户重登了另一个账号回来还是这句 —— 2026-11-08 就是这么转圈的。 -->
-          <h2 id="wtExpiredTitle">登录过期了</h2>
-          <p class="sub" id="wtExpiredSub">隔一段时间会失效，重登一次就行。</p>
-          <button class="btn primary block" id="wtRelogin">重新登录</button>
+        <!-- 没登慧生活时的一句话。登录表在「我的 → 账号管理 → 慧生活账号」。 -->
+        <div class="card wtpad" id="wtNeedLogin" hidden>
+          <!-- 标题和副标题都带 id：这条卡有两种情形 —— 「没登过」和「这次没读到
+               登录状态」（网络/服务端挂了）。后者说成「还没登录」是错的：
+               人明明登过，照着去登一遍又被同样的错挡住。 -->
+          <h2 id="wtNeedTitle">还没登录慧生活</h2>
+          <p class="sub" id="wtNeedSub">接水、余额、积分任务都要先登录。</p>
+          <button class="btn primary block" id="wtGoLogin">去登录</button>
         </div>
 
-        <!-- ==================== 卡 1：饮水 ====================
-             0.37.0：余额 / 正在出水 / 刚才那次 / 消费记录，原来各占一张卡
-             （四张卡、四个圆角、四条投影），可它们说的是同一件事：这台饮水机
-             和你这个月的钱。用户 2026-11-01：「这个界面大部分区域都是饮水，
-             但却被划分成了好多好多部分」—— 说的就是这里。
-             合成一张之后，一条竖线都不用，靠留白分组就够读者分清。 -->
-        <div class="card">
-          <!-- 0.32.0：这张卡从「标题 / 大字 / 一条横线 / 三列 / 一行入口」压成
-               「标题 + 大字与三列并排 + 入口」—— 同样的信息，高度少了 90px。
-               并排是**余额在左、三个周期在右**：余额是这一页的主数字，三个周期
-               是它的注脚，注脚不该另起一行占掉半张卡。
 
-          🔴 2026-11-13：这里原来还有一块「饮水余额 + 大字 ¥12.30」（`.wtbal`，
-             74px）。顶上并排的两张小卡里已经写着同一个数了 —— 一屏两处余额，
-             用户会问「以哪个为准」，而这一页本来只剩 36px 余量，装不下两遍。
-             所以余额只画在**小卡**那一处（`#mcWaterV`），这张卡只留
-             「消费记录」入口 + 设备 + 积分。
-             余额没读到时的原因（`#wtBalTip`）留着：它平时是 hidden，占 0px。 -->
-          <!-- 2026-11-01 用户：「用水量没必要显示在首页的」。
-               撤掉的是两块 ——「今日 / 本月 / 本年」三格（各带金额和估算水量）
-               和下面那行「按 ¥0.16 = 500 ml 估算」以及它的设置面板。
-               那一整块在真机 360×712 上占 100 多 px，而这一页要装的东西
-               还有「我的饮水机」「积分」「公告 / 校园服务」。
-               消费明细没删：点「消费记录」还在，「加载更多」也在，
-               要查某一笔花了多少去那里看。
-               ⚠️ 水量本来就是**按比例估的**（账单里没有真实毫升数），
-                  三格加起来的数从来不是账面对得上的那个数 —— 这也是它
-                  更适合待在明细里、而不是摆在首页当结论的原因。 -->
-          <p class="tip note" id="wtBalTip" hidden></p>
+        <!-- ---------- 已登录：余额 + 设备列表 ---------- -->
+        <div id="waterOn" hidden>
+          <!-- 0.40.0：**一句话只说了这件事一次**。
+               余额、消费记录、积分、今日任务四块各自有一句「没读到：要用
+               「设备登录」那个账号才能查……」，四句说的是同一个原因，各占
+               22~56px，加起来近百像素 —— 真机上这一页要滑 50px 就差在这里。
+               现在只在这一页顶上留一行，说明「去哪登、登完能看什么」，
+               四张卡里的重复解释撤掉（各自的错误仍会显示，只是不再重复原因）。 -->
+          <p class="tip note wtoff" id="wtOffNote" hidden></p>
 
-          <!-- 正在出水：**本地记的，不是服务端状态**。
-               /ui/app/master 只给设备列表，没有「这台正在出水」这个字段。
-               所以这里是「刚才你启动了 X」的提醒 + 一个停止按钮，文案不装作
-               知道设备真实状态（红线：不把「猜的」说成「读到的」）。
-               0.37.0：从一张卡缩成卡里的一条，红框改成红点 ——
-               它是一条**临时状态**，不是一块内容。 -->
-          <!-- 2026-11-10：这里原来是「正在出水 / 刚才你启动了 X / 停止」那条
-               （`#wtLive`）。用户：「开启饮水机后不要在顶部单独显示退出，
-               直接把接水按钮换成退出就行了」。
-               🔴 说他「退出」其实指的是那颗**停止** —— 现在它就在原来「接水」
-                  那颗的位置上（同一台设备那一行，按钮变红写「停止」），
-                  启动时间和「接完自动结算」写在设备名下面一行小字里。
-                  顶部这条整块删掉了：同一件事在屏幕上只有一个落点。
-               ⚠️ 判据仍然咬「点完能不能停、账单出来会不会自己收」，只是
-                  落点从 `#wtLive` 换成了 `.wtdev-go.stop` —— 见 check_water_ui。 -->
-
-          <!-- 刚停完那一次的结算。原版接水结束会通知「本次消费 + 估算水量」，
-               水量要一个金额↔升数的兑换比例（原版是可配置的，我们不知道真值），
-               所以这里**只报金额**，不编一个「约 2.1 升」出来。
-               🔴 账单可能要几分钟才出：读不到就说「还没出」，绝不显示 ¥0.00。 -->
-          <div class="wtstrip" id="wtLast" hidden>
-            <span class="wtstrip-t">
-              <b>刚才那次</b>
-              <span id="wtLastWhen"></span>
-            </span>
-            <span class="wtlast-v" id="wtLastV">—</span>
-            <p class="tip note" id="wtLastTip" hidden></p>
+          <!-- 登录过期：和校园页那张「门户过期」同一个思路 ——
+               数据照常显示，只标一下它可能不是最新的，别整块藏起来。 -->
+          <div class="card warncard" id="wtExpired" hidden>
+            <!-- 🔴 必须说清是哪个账号过期了。两个账号各管一半，只写「登录过期了」，
+                 用户重登了另一个账号回来还是这句 —— 2026-11-08 就是这么转圈的。 -->
+            <h2 id="wtExpiredTitle">登录过期了</h2>
+            <p class="sub" id="wtExpiredSub">隔一段时间会失效，重登一次就行。</p>
+            <button class="btn primary block" id="wtRelogin">重新登录</button>
           </div>
 
-          <!-- 消费记录。**默认收起**：这一页要回答的是「还有多少钱、今天花了多少」，
-               一条条明细是偶尔才翻一次的。收起时右边那行字顶上「最近一条」，
-               不展开也知道刚扣了多少。
-               0.37.0：从独立一张卡并进这张 —— 明细本来就是「饮水余额」的注脚。
-               ⚠️ 这一行铺满卡宽（margin 0），判据里钉着 billGap == 0。 -->
-          <button class="row tap" id="wtBillOpen" aria-expanded="false">
-            <span class="k">消费记录</span>
-            <span class="rowend">
-              <span class="v muted" id="wtBillBrief">—</span>
-              <svg class="rowico cpchev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-            </span>
-          </button>
-          <div id="wtBillBox" hidden>
-            <div class="wtboxin">
-              <div id="wtBills"></div>
-              <p class="tip note" id="wtBillTip" hidden></p>
-              <button class="btn block" id="wtBillMore" hidden>加载更多</button>
+          <!-- ==================== 卡 1：饮水 ====================
+               0.37.0：余额 / 正在出水 / 刚才那次 / 消费记录，原来各占一张卡
+               （四张卡、四个圆角、四条投影），可它们说的是同一件事：这台饮水机
+               和你这个月的钱。用户 2026-11-01：「这个界面大部分区域都是饮水，
+               但却被划分成了好多好多部分」—— 说的就是这里。
+               合成一张之后，一条竖线都不用，靠留白分组就够读者分清。 -->
+          <div class="card">
+            <!-- 0.32.0：这张卡从「标题 / 大字 / 一条横线 / 三列 / 一行入口」压成
+                 「标题 + 大字与三列并排 + 入口」—— 同样的信息，高度少了 90px。
+                 并排是**余额在左、三个周期在右**：余额是这一页的主数字，三个周期
+                 是它的注脚，注脚不该另起一行占掉半张卡。
+
+            🔴 2026-11-13：这里原来有一块「饮水余额 + 大字 ¥12.30」（`.wtbal`，
+               74px），当时撤掉了，理由是「顶上并排的两张小卡里已经写着同一个数」。
+               ⚠️ 那两张小卡后来整块从 DOM 里没了，余额从此没有任何落点 ——
+                  2026-11-30 按趣智校园那张卡的形状补回来（见下面 `#wtBalTop`）。
+               余额没读到时的原因（`#wtBalTip`）留着：它平时是 hidden，占 0px。 -->
+            <!-- 2026-11-01 用户：「用水量没必要显示在首页的」。
+                 撤掉的是两块 ——「今日 / 本月 / 本年」三格（各带金额和估算水量）
+                 和下面那行「按 ¥0.16 = 500 ml 估算」以及它的设置面板。
+                 那一整块在真机 360×712 上占 100 多 px，而这一页要装的东西
+                 还有「我的饮水机」「积分」「公告 / 校园服务」。
+                 消费明细没删：点「消费记录」还在，「加载更多」也在，
+                 要查某一笔花了多少去那里看。
+                 ⚠️ 水量本来就是**按比例估的**（账单里没有真实毫升数），
+                    三格加起来的数从来不是账面对得上的那个数 —— 这也是它
+                    更适合待在明细里、而不是摆在首页当结论的原因。 -->
+            <!-- 余额（2026-11-30 用户：「给惠生活那里也加上一个余额的显示项，
+                 和趣智校园一样」）。
+                 🔴 这块 2026-11-13 撤过一次，理由是「顶上并排的两张小卡里已经
+                    写着同一个数」。但那两张小卡（`#mcWater*`）后来整块从 DOM 里
+                    没了 —— `paintMiniWallets()` 至今仍去取 `$('mcWaterV')`，
+                    取不到就 return，于是**余额在界面上一个落点都没有**。
+                    现在照趣智校园那张卡补回来：标题 + 「可用 ¥N」一行。
+                 🔴 null 走「没读到」，绝不兜底成 0 —— 和趣智校园同一条规矩。 -->
+            <div class="wtpad" id="wtBalTop">
+              <div class="todohd"><span class="todotitle">余额</span></div>
+              <div class="wtpair">
+                <div class="wtpair-i">
+                  <span class="wtpair-k">可用</span>
+                  <span class="wtpair-v" id="wtBalV">—</span>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
+            <p class="tip note" id="wtBalTip" hidden></p>
 
-        <!-- ==================== 卡 2：我的饮水机 ==================== -->
-        <div class="card wtpad">
-          <div class="todohd">
-            <span class="todotitle">我的饮水机</span>
-            <span class="v muted" id="wtDevN"></span>
-            <!-- 0.40.0：「添加设备」原来是卡里单独一行（一行 60px，只放两颗
-                 图标 + 四个字的标签）。这一页在真机 360×712 上要滑，而卡头
-                 右边本来空着 —— 标签和两颗图标一起搬到这儿，省下 47px。
-                 保留「添加」两个字：只剩两颗图标的话，没人知道那是什么意思。 -->
-            <span class="wtadd-hd">
-              <span class="wtadd-lb">添加</span>
-              <button class="wt-ico" id="wtDevType" aria-label="手动输入编号添加">
-                <!-- 小键盘：3×3 的按键点 + 一条空格键。
-                     为什么不用「输入框 + 光标」：在 20px 的显示尺寸下，
-                     一个框加一根竖线更像「两栏表格」，没人会读成「打字」。
-                     键盘是唯一不会被误认的「手动输入」符号。 -->
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <rect x="2.6" y="5.4" width="18.8" height="13.2" rx="3.2"/>
-                  <g fill="currentColor" stroke="none">
-                    <circle cx="7.4" cy="9.5" r="1"/>
-                    <circle cx="12" cy="9.5" r="1"/>
-                    <circle cx="16.6" cy="9.5" r="1"/>
-                    <circle cx="7.4" cy="12.7" r="1"/>
-                    <circle cx="12" cy="12.7" r="1"/>
-                    <circle cx="16.6" cy="12.7" r="1"/>
-                  </g>
-                  <path d="M8.6 15.8h6.8"/>
-                </svg>
-              </button>
-              <button class="wt-ico" id="wtDevAdd" aria-label="扫码添加饮水机">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M4 8.6V6.4A2.4 2.4 0 0 1 6.4 4h2.2"/>
-                  <path d="M15.4 4h2.2A2.4 2.4 0 0 1 20 6.4v2.2"/>
-                  <path d="M20 15.4v2.2a2.4 2.4 0 0 1-2.4 2.4h-2.2"/>
-                  <path d="M8.6 20H6.4A2.4 2.4 0 0 1 4 17.6v-2.2"/>
-                  <path d="M4.2 12h15.6"/>
-                </svg>
-              </button>
-              <!-- 碰一碰（0.52.0 v7）。图案是「手机 + 两道外扩的弧」——
-                   NFC 的通用符号，和扫码那个取景框不会认混。 -->
-              <button class="wt-ico" id="wtDevNfc" aria-label="碰一碰读卡">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <rect x="4" y="3.4" width="8.6" height="17.2" rx="2.2"/>
-                  <path d="M15.6 8.4a5 5 0 0 1 0 7.2"/>
-                  <path d="M18.4 5.8a9 9 0 0 1 0 12.4"/>
-                  <path d="M6.6 17.6h3.4"/>
-                </svg>
-              </button>
-            </span>
-          </div>
-          <div id="wtDevs"></div>
-          <p class="tip note" id="wtDevTip" hidden></p>
-          <!-- 风险告知（0.38.0）。原来这里是点「接水」时弹一次全屏免责声明，
-               用户 2026-11-01：「点接水不要出弹窗提示了，太麻烦了」。
-               ⇒ 改成常驻一行小字：话还在，但不再拦着人。
-               ⚠️ 别再改回弹层 —— 弹层挡住的恰恰是第一次用水那一下，
-                  而「知道了」点完还是要接水，它本来就不是关卡。
-               ⚠️ 原来页面底部还有一句「充值、绑定一卡通去慧生活798 里做」，
-                  0.38.0 并到这一行：两件事都是「钱」，拆在两处讲反而都讲不全，
-                  而且那一行本来要占 30px —— 这一页差的就是这 30px。 -->
-          <p class="tip note" id="wtRisk">接水费用按设备显示为准；充值与一卡通绑定请在慧生活798办理。</p>
+            <!-- 正在出水：**本地记的，不是服务端状态**。
+                 /ui/app/master 只给设备列表，没有「这台正在出水」这个字段。
+                 所以这里是「刚才你启动了 X」的提醒 + 一个停止按钮，文案不装作
+                 知道设备真实状态（红线：不把「猜的」说成「读到的」）。
+                 0.37.0：从一张卡缩成卡里的一条，红框改成红点 ——
+                 它是一条**临时状态**，不是一块内容。 -->
+            <!-- 2026-11-10：这里原来是「正在出水 / 刚才你启动了 X / 停止」那条
+                 （`#wtLive`）。用户：「开启饮水机后不要在顶部单独显示退出，
+                 直接把接水按钮换成退出就行了」。
+                 🔴 说他「退出」其实指的是那颗**停止** —— 现在它就在原来「接水」
+                    那颗的位置上（同一台设备那一行，按钮变红写「停止」），
+                    启动时间和「接完自动结算」写在设备名下面一行小字里。
+                    顶部这条整块删掉了：同一件事在屏幕上只有一个落点。
+                 ⚠️ 判据仍然咬「点完能不能停、账单出来会不会自己收」，只是
+                    落点从 `#wtLive` 换成了 `.wtdev-go.stop` —— 见 check_water_ui。 -->
 
-          <!-- 被「在本机隐藏」的设备。一行搞定：不想要的那台还在慧生活798
-               名下，只是我们这边不画了 —— 恢复也是点这一行，不用进二级页面。 -->
-          <button class="row tap" id="wtDevShow" hidden>
-            <span class="k">已隐藏的饮水机</span>
-            <span class="rowend">
-              <span class="v muted" id="wtDevHideN">—</span>
-              <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-            </span>
-          </button>
-        </div>
-
-        <!-- 积分。**只读**，签到不在这里 —— 见下面任务卡。 -->
-        <div class="card wtpad" id="wtScoreCard">
-          <div class="todohd">
-            <span class="todotitle">积分</span>
-          </div>
-          <div class="wtpair">
-            <div class="wtpair-i">
-              <span class="wtpair-k">可用</span>
-              <!-- 跑积分任务的那段时间里，这里会多一个子元素
-                   `<span class="wtgain">+25</span>`，连起来读是「35+25」：
-                   前面是开跑前读到的，蓝色那截是这一轮新挣的（见 wtPaintScore）。
-                   跑完重读积分、`+N` 就撤掉，屏幕上只剩服务端那个真数。 -->
-              <span class="wtpair-v" id="wtScoreValid">—</span>
+            <!-- 刚停完那一次的结算。原版接水结束会通知「本次消费 + 估算水量」，
+                 水量要一个金额↔升数的兑换比例（原版是可配置的，我们不知道真值），
+                 所以这里**只报金额**，不编一个「约 2.1 升」出来。
+                 🔴 账单可能要几分钟才出：读不到就说「还没出」，绝不显示 ¥0.00。 -->
+            <div class="wtstrip" id="wtLast" hidden>
+              <span class="wtstrip-t">
+                <b>刚才那次</b>
+                <span id="wtLastWhen"></span>
+              </span>
+              <span class="wtlast-v" id="wtLastV">—</span>
+              <p class="tip note" id="wtLastTip" hidden></p>
             </div>
-            <div class="wtpair-i">
-              <span class="wtpair-k">累计</span>
-              <span class="wtpair-v" id="wtScoreTotal">—</span>
-            </div>
-          </div>
-          <p class="tip note" id="wtScoreTip" hidden></p>
-          <!-- 积分兑换余额（0.27.1，照出水小部件的 WalletActivity）：
-               1000 积分 = ¥1，档位只有 100 / 1000，份数从 1 起。
-               🔴 只传**总积分**、不传份数；拿到账单号还要查 status==3 才算完成。
-               🔴 失败**不自动重试** —— 重试等于再扣一次积分。
-               ⚠️ 默认收起：这一页已经很长，不兑换的人不该先看一堆控件。 -->
-          <button class="row tap" id="wtExOpen" hidden>
-            <span class="k">兑换成余额</span>
-            <span class="rowend">
-              <span class="v muted">1000 分 = ¥1</span>
-              <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-            </span>
-          </button>
-          <div id="wtExBox" hidden>
-            <!-- 兑换到哪个钱包。只有一个钱包时它就是一行**标签**（箭头藏掉、
-                 点不动）；多个时才能点开选择器 —— 一颗点了没反应的按钮
-                 比没有按钮更糟。 -->
-            <button class="row tap" id="wtExTo" disabled>
-              <span class="k">兑换到</span>
+
+            <!-- 消费记录。**默认收起**：这一页要回答的是「还有多少钱、今天花了多少」，
+                 一条条明细是偶尔才翻一次的。收起时右边那行字顶上「最近一条」，
+                 不展开也知道刚扣了多少。
+                 0.37.0：从独立一张卡并进这张 —— 明细本来就是「饮水余额」的注脚。
+                 ⚠️ 这一行铺满卡宽（margin 0），判据里钉着 billGap == 0。 -->
+            <button class="row tap" id="wtBillOpen" aria-expanded="false">
+              <span class="k">消费记录</span>
               <span class="rowend">
-                <span class="v muted" id="wtExWallet">—</span>
-                <svg class="rowico" id="wtExChev" viewBox="0 0 24 24" hidden>
-                  <path d="M9 6l6 6-6 6"/>
-                </svg>
+                <span class="v muted" id="wtBillBrief">—</span>
+                <svg class="rowico cpchev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
               </span>
             </button>
-            <div class="wtchips" id="wtExUnits">
-              <button type="button" class="wtchip" data-unit="100">100 分</button>
-              <button type="button" class="wtchip" data-unit="1000">1000 分</button>
+            <div id="wtBillBox" hidden>
+              <div class="wtboxin">
+                <div id="wtBills"></div>
+                <p class="tip note" id="wtBillTip" hidden></p>
+                <button class="btn block" id="wtBillMore" hidden>加载更多</button>
+              </div>
             </div>
-            <div class="wtqty">
-              <button type="button" class="wtqty-btn" id="wtExMinus">−</button>
-              <span class="wtqty-v" id="wtExQty">1</span>
-              <button type="button" class="wtqty-btn" id="wtExPlus">+</button>
-            </div>
-            <p class="tip note" id="wtExSum"></p>
-            <!-- 0.44.0：加一颗「全部兑换」—— 用户 2026-11-03：「积分对换余额那里
-                 加个最大额一键兑换的按钮」。它把份数直接顶到上限再提交，
-                 不用一手按 + 号按十几次。仍然走同一个 wtExGo，所以确认和
-                 「结果未知别重复兑换」那套一点没变。 -->
-            <div class="wtExBtns">
-              <button class="btn" id="wtExMax">全部兑换</button>
-              <button class="btn primary" id="wtExGo">兑换</button>
-            </div>
-            <p class="tip note" id="wtExMsg" hidden></p>
           </div>
 
-          <!-- ================= 今日任务（并进同一张卡）=================
-               0.37.0：积分和任务原来各占一张卡，可它们是同一个循环的两半 ——
-               任务是**挣积分**，兑换是**花积分**。一张卡里从上往下读就是
-               「有多少 → 怎么挣 → 怎么花」，比两张平级的卡顺。
-               下面这条竖线是这一页唯一的分组线：不是装饰，是「换了件事」的记号。 -->
-          <div class="wtsec" id="wtTaskCard">
-          <!-- 今日任务：签到是**列表里的第一行**，不是单独一张卡。
-             🔴 照出水小部件（WaterWidget）做的：它整个 App 只有一张「今日任务」
-                卡 + 一颗「运行今日任务」按钮，签到和积分任务在同一条流水线上跑。
-                0.26.2 ~ 0.27.0 我们把签到单独摆了一张卡、一颗按钮，用户
-                2026-10-31 原话：「直接把签到也合并进任务界面不就行了，为什么还要
-                单独列出来」—— 一件事两个入口，本身就是多余的。
-             🔴 **你点了才跑**：不做后台自动签到、不挂定时器、不在打开 App 时
-                偷偷补签 —— 签到是账号行为，替用户在他不在场时做，出了事他连
-                什么时候发生的都不知道。
-             🔴 签到和任务的**请求体不一样**（签到 `{weekday, adId}` /
-                任务 `{adId, type:101}`），所以在 `wtRunAll` 里按 `kind` 分派，
-                但**共用同一个列表和同一个计数** —— 0.26.2 就是列表和执行各写
-                一遍，结果卡片写「共 3 个」、确认框写「2 个」（红线 59）。
-             🔴 每次提交之间**至少 30 秒**（原版 TokenTaskRateLimiter 同款）。
-             🔴 跑完要**重新读积分**来核验：服务端回「成功」不等于到账。 -->
-          <!-- 0.33.0：**列表默认收起**，跟「消费记录」同一套做法。
-               这一页要塞进一屏，三条任务行就要 120px；而点「一键完成」
-               根本不需要先看列表（确认框会把要做的事列出来）。
-               标题行整条可点，点开就是明细。
-               🔴 「一键完成」留在标题行上，不跟着收 —— 收起只是别看明细，
-                  不是让操作多一步。用户原话：「接个水还得按这么多按钮」。 -->
-          <div class="todohd">
-            <button class="taskopen" id="wtTaskOpen" aria-expanded="false">
-              <span class="todotitle">积分任务</span>
-              <span class="v muted" id="wtTaskCount"></span>
-              <svg class="rowico cpchev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+          <!-- ==================== 卡 2：我的饮水机 ==================== -->
+          <div class="card wtpad">
+            <div class="todohd">
+              <span class="todotitle">我的饮水机</span>
+              <span class="v muted" id="wtDevN"></span>
+              <!-- 0.40.0：「添加设备」原来是卡里单独一行（一行 60px，只放两颗
+                   图标 + 四个字的标签）。这一页在真机 360×712 上要滑，而卡头
+                   右边本来空着 —— 标签和两颗图标一起搬到这儿，省下 47px。
+                   保留「添加」两个字：只剩两颗图标的话，没人知道那是什么意思。 -->
+              <span class="wtadd-hd">
+                <span class="wtadd-lb">添加</span>
+                <button class="wt-ico" id="wtDevType" aria-label="手动输入编号添加">
+                  <!-- 小键盘：3×3 的按键点 + 一条空格键。
+                       为什么不用「输入框 + 光标」：在 20px 的显示尺寸下，
+                       一个框加一根竖线更像「两栏表格」，没人会读成「打字」。
+                       键盘是唯一不会被误认的「手动输入」符号。 -->
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="2.6" y="5.4" width="18.8" height="13.2" rx="3.2"/>
+                    <g fill="currentColor" stroke="none">
+                      <circle cx="7.4" cy="9.5" r="1"/>
+                      <circle cx="12" cy="9.5" r="1"/>
+                      <circle cx="16.6" cy="9.5" r="1"/>
+                      <circle cx="7.4" cy="12.7" r="1"/>
+                      <circle cx="12" cy="12.7" r="1"/>
+                      <circle cx="16.6" cy="12.7" r="1"/>
+                    </g>
+                    <path d="M8.6 15.8h6.8"/>
+                  </svg>
+                </button>
+                <button class="wt-ico" id="wtDevAdd" aria-label="扫码添加饮水机">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 8.6V6.4A2.4 2.4 0 0 1 6.4 4h2.2"/>
+                    <path d="M15.4 4h2.2A2.4 2.4 0 0 1 20 6.4v2.2"/>
+                    <path d="M20 15.4v2.2a2.4 2.4 0 0 1-2.4 2.4h-2.2"/>
+                    <path d="M8.6 20H6.4A2.4 2.4 0 0 1 4 17.6v-2.2"/>
+                    <path d="M4.2 12h15.6"/>
+                  </svg>
+                </button>
+                <!-- 碰一碰（0.52.0 v7）。图案是「手机 + 两道外扩的弧」——
+                     NFC 的通用符号，和扫码那个取景框不会认混。 -->
+                <button class="wt-ico" id="wtDevNfc" aria-label="碰一碰读卡">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="4" y="3.4" width="8.6" height="17.2" rx="2.2"/>
+                    <path d="M15.6 8.4a5 5 0 0 1 0 7.2"/>
+                    <path d="M18.4 5.8a9 9 0 0 1 0 12.4"/>
+                    <path d="M6.6 17.6h3.4"/>
+                  </svg>
+                </button>
+              </span>
+            </div>
+            <div id="wtDevs"></div>
+            <p class="tip note" id="wtDevTip" hidden></p>
+            <!-- 风险告知（0.38.0）。原来这里是点「接水」时弹一次全屏免责声明，
+                 用户 2026-11-01：「点接水不要出弹窗提示了，太麻烦了」。
+                 ⇒ 改成常驻一行小字：话还在，但不再拦着人。
+                 ⚠️ 别再改回弹层 —— 弹层挡住的恰恰是第一次用水那一下，
+                    而「知道了」点完还是要接水，它本来就不是关卡。
+                 ⚠️ 原来页面底部还有一句「充值、绑定一卡通去慧生活798 里做」，
+                    0.38.0 并到这一行：两件事都是「钱」，拆在两处讲反而都讲不全，
+                    而且那一行本来要占 30px —— 这一页差的就是这 30px。 -->
+            <p class="tip note" id="wtRisk">接水费用按设备显示为准；充值与一卡通绑定请在慧生活798办理。</p>
+
+            <!-- 被「在本机隐藏」的设备。一行搞定：不想要的那台还在慧生活798
+                 名下，只是我们这边不画了 —— 恢复也是点这一行，不用进二级页面。 -->
+            <button class="row tap" id="wtDevShow" hidden>
+              <span class="k">已隐藏的饮水机</span>
+              <span class="rowend">
+                <span class="v muted" id="wtDevHideN">—</span>
+                <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+              </span>
             </button>
-            <button class="todobtn solid" id="wtRunAll" hidden>一键完成</button>
           </div>
-          <!-- 这张提示说的是「任务列表没读到 / 只读到一半」，收起来也必须看得见 -->
-          <p class="tip note" id="wtMissionTip" hidden></p>
-          <!-- 0.50.0 v5：后台自动的入口（同一个弹层，里面还有学习通那一头）。
-               放在这里而不是塞进收起的明细里：这一条和「一键完成」是同一件事
-               的两个做法 —— 一个是现在点一下，一个是每天到点自己跑。 -->
-          <button class="autorow" id="wtAuto">
-            <span class="t">每天自己跑一遍</span>
-            <span class="v" id="wtAutoV">关着</span>
-            <svg class="go" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-          </button>
-          <div id="wtTaskBox" hidden>
-            <!-- 0.49.0：跑的时候只显示这一块，列表整个收起。
-                 用户 2026-11-07：「点一键完成的时候别显示全部任务了，
-                 点一下直接显示正在进行任务，可以加个进度条」。
-                 🔴 它是**同一份进度**的另一个面孔：数字来自 WT.runDone /
-                    WT.runTotal，和标题行右边那个「3/8 次」是同一个来源，
-                    不是各算一遍（那种迟早会出现「进度条走到头、数字还在 2/8」）。 -->
-            <div class="wtrun" id="wtRunNow" hidden>
-              <div class="wtrun-hd">
-                <span class="wtrun-name" id="wtRunNowName">正在进行</span>
-                <span class="wtrun-cnt" id="wtRunNowCnt">0/0</span>
+
+          <!-- 积分。**只读**，签到不在这里 —— 见下面任务卡。 -->
+          <div class="card wtpad" id="wtScoreCard">
+            <div class="todohd">
+              <span class="todotitle">积分</span>
+            </div>
+            <div class="wtpair">
+              <div class="wtpair-i">
+                <span class="wtpair-k">可用</span>
+                <!-- 跑积分任务的那段时间里，这里会多一个子元素
+                     `<span class="wtgain">+25</span>`，连起来读是「35+25」：
+                     前面是开跑前读到的，蓝色那截是这一轮新挣的（见 wtPaintScore）。
+                     跑完重读积分、`+N` 就撤掉，屏幕上只剩服务端那个真数。 -->
+                <span class="wtpair-v" id="wtScoreValid">—</span>
               </div>
-              <div class="wtrun-bar"><i class="wtrun-fill" id="wtRunNowFill"></i></div>
-              <p class="wtrun-sub" id="wtRunNowSub"></p>
+              <div class="wtpair-i">
+                <span class="wtpair-k">累计</span>
+                <span class="wtpair-v" id="wtScoreTotal">—</span>
+              </div>
             </div>
-            <div id="wtMissions"></div>
-            <!-- 0.44.0：做完自动换成余额（默认开）。用户 2026-11-03：
-                 「再加个积分任务全部完成后直接兑换为余额的功能，默认开启」。
-                 放在列表下面，而不是塞进「积分」那张卡：这件事属于「跑完任务
-                 之后做什么」，和任务在同一个视野里才说得通。
-                 🔴 它是一个开关，不是一个按钮 —— 关掉之后一键完成就只做任务。 -->
-            <div class="row wtautoex">
-              <span class="k">做完自动换成余额</span>
-              <button class="switch" id="wtAutoEx" role="switch"
-                      aria-checked="true" aria-label="做完自动换成余额"></button>
+            <p class="tip note" id="wtScoreTip" hidden></p>
+            <!-- 积分兑换余额（0.27.1，照出水小部件的 WalletActivity）：
+                 1000 积分 = ¥1，档位只有 100 / 1000，份数从 1 起。
+                 🔴 只传**总积分**、不传份数；拿到账单号还要查 status==3 才算完成。
+                 🔴 失败**不自动重试** —— 重试等于再扣一次积分。
+                 ⚠️ 默认收起：这一页已经很长，不兑换的人不该先看一堆控件。 -->
+            <button class="row tap" id="wtExOpen" hidden>
+              <span class="k">兑换成余额</span>
+              <span class="rowend">
+                <span class="v muted">1000 分 = ¥1</span>
+                <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+              </span>
+            </button>
+            <div id="wtExBox" hidden>
+              <!-- 兑换到哪个钱包。只有一个钱包时它就是一行**标签**（箭头藏掉、
+                   点不动）；多个时才能点开选择器 —— 一颗点了没反应的按钮
+                   比没有按钮更糟。 -->
+              <button class="row tap" id="wtExTo" disabled>
+                <span class="k">兑换到</span>
+                <span class="rowend">
+                  <span class="v muted" id="wtExWallet">—</span>
+                  <svg class="rowico" id="wtExChev" viewBox="0 0 24 24" hidden>
+                    <path d="M9 6l6 6-6 6"/>
+                  </svg>
+                </span>
+              </button>
+              <div class="wtchips" id="wtExUnits">
+                <button type="button" class="wtchip" data-unit="100">100 分</button>
+                <button type="button" class="wtchip" data-unit="1000">1000 分</button>
+              </div>
+              <div class="wtqty">
+                <button type="button" class="wtqty-btn" id="wtExMinus">−</button>
+                <span class="wtqty-v" id="wtExQty">1</span>
+                <button type="button" class="wtqty-btn" id="wtExPlus">+</button>
+              </div>
+              <p class="tip note" id="wtExSum"></p>
+              <!-- 0.44.0：加一颗「全部兑换」—— 用户 2026-11-03：「积分对换余额那里
+                   加个最大额一键兑换的按钮」。它把份数直接顶到上限再提交，
+                   不用一手按 + 号按十几次。仍然走同一个 wtExGo，所以确认和
+                   「结果未知别重复兑换」那套一点没变。 -->
+              <div class="wtExBtns">
+                <button class="btn" id="wtExMax">全部兑换</button>
+                <button class="btn primary" id="wtExGo">兑换</button>
+              </div>
+              <p class="tip note" id="wtExMsg" hidden></p>
             </div>
-            <button class="btn block" id="wtRunStop" hidden>停下</button>
-            <p class="tip note" id="wtRunPace" hidden></p>
+
+            <!-- ================= 今日任务（并进同一张卡）=================
+                 0.37.0：积分和任务原来各占一张卡，可它们是同一个循环的两半 ——
+                 任务是**挣积分**，兑换是**花积分**。一张卡里从上往下读就是
+                 「有多少 → 怎么挣 → 怎么花」，比两张平级的卡顺。
+                 下面这条竖线是这一页唯一的分组线：不是装饰，是「换了件事」的记号。 -->
+            <div class="wtsec" id="wtTaskCard">
+            <!-- 今日任务：签到是**列表里的第一行**，不是单独一张卡。
+               🔴 照出水小部件（WaterWidget）做的：它整个 App 只有一张「今日任务」
+                  卡 + 一颗「运行今日任务」按钮，签到和积分任务在同一条流水线上跑。
+                  0.26.2 ~ 0.27.0 我们把签到单独摆了一张卡、一颗按钮，用户
+                  2026-10-31 原话：「直接把签到也合并进任务界面不就行了，为什么还要
+                  单独列出来」—— 一件事两个入口，本身就是多余的。
+               🔴 **你点了才跑**：不做后台自动签到、不挂定时器、不在打开 App 时
+                  偷偷补签 —— 签到是账号行为，替用户在他不在场时做，出了事他连
+                  什么时候发生的都不知道。
+               🔴 签到和任务的**请求体不一样**（签到 `{weekday, adId}` /
+                  任务 `{adId, type:101}`），所以在 `wtRunAll` 里按 `kind` 分派，
+                  但**共用同一个列表和同一个计数** —— 0.26.2 就是列表和执行各写
+                  一遍，结果卡片写「共 3 个」、确认框写「2 个」（红线 59）。
+               🔴 每次提交之间**至少 30 秒**（原版 TokenTaskRateLimiter 同款）。
+               🔴 跑完要**重新读积分**来核验：服务端回「成功」不等于到账。 -->
+            <!-- 0.33.0：**列表默认收起**，跟「消费记录」同一套做法。
+                 这一页要塞进一屏，三条任务行就要 120px；而点「一键完成」
+                 根本不需要先看列表（确认框会把要做的事列出来）。
+                 标题行整条可点，点开就是明细。
+                 🔴 「一键完成」留在标题行上，不跟着收 —— 收起只是别看明细，
+                    不是让操作多一步。用户原话：「接个水还得按这么多按钮」。 -->
+            <div class="todohd">
+              <button class="taskopen" id="wtTaskOpen" aria-expanded="false">
+                <span class="todotitle">积分任务</span>
+                <span class="v muted" id="wtTaskCount"></span>
+                <svg class="rowico cpchev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+              </button>
+              <button class="todobtn solid" id="wtRunAll" hidden>一键完成</button>
+            </div>
+            <!-- 这张提示说的是「任务列表没读到 / 只读到一半」，收起来也必须看得见 -->
+            <p class="tip note" id="wtMissionTip" hidden></p>
+            <!-- 0.50.0 v5：后台自动的入口（同一个弹层，里面还有学习通那一头）。
+                 放在这里而不是塞进收起的明细里：这一条和「一键完成」是同一件事
+                 的两个做法 —— 一个是现在点一下，一个是每天到点自己跑。 -->
+            <button class="autorow" id="wtAuto">
+              <span class="t">每天自己跑一遍</span>
+              <span class="v" id="wtAutoV">关着</span>
+              <svg class="go" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+            </button>
+            <div id="wtTaskBox" hidden>
+              <!-- 0.49.0：跑的时候只显示这一块，列表整个收起。
+                   用户 2026-11-07：「点一键完成的时候别显示全部任务了，
+                   点一下直接显示正在进行任务，可以加个进度条」。
+                   🔴 它是**同一份进度**的另一个面孔：数字来自 WT.runDone /
+                      WT.runTotal，和标题行右边那个「3/8 次」是同一个来源，
+                      不是各算一遍（那种迟早会出现「进度条走到头、数字还在 2/8」）。 -->
+              <div class="wtrun" id="wtRunNow" hidden>
+                <div class="wtrun-hd">
+                  <span class="wtrun-name" id="wtRunNowName">正在进行</span>
+                  <span class="wtrun-cnt" id="wtRunNowCnt">0/0</span>
+                </div>
+                <div class="wtrun-bar"><i class="wtrun-fill" id="wtRunNowFill"></i></div>
+                <p class="wtrun-sub" id="wtRunNowSub"></p>
+              </div>
+              <div id="wtMissions"></div>
+              <!-- 0.44.0：做完自动换成余额（默认开）。用户 2026-11-03：
+                   「再加个积分任务全部完成后直接兑换为余额的功能，默认开启」。
+                   放在列表下面，而不是塞进「积分」那张卡：这件事属于「跑完任务
+                   之后做什么」，和任务在同一个视野里才说得通。
+                   🔴 它是一个开关，不是一个按钮 —— 关掉之后一键完成就只做任务。 -->
+              <div class="row wtautoex">
+                <span class="k">做完自动换成余额</span>
+                <button class="switch" id="wtAutoEx" role="switch"
+                        aria-checked="true" aria-label="做完自动换成余额"></button>
+              </div>
+              <button class="btn block" id="wtRunStop" hidden>停下</button>
+              <p class="tip note" id="wtRunPace" hidden></p>
+            </div>
+            </div>
           </div>
+
+          <div class="card">
+            <!-- 0.33.0：「登录手机号」原来单独占一行（44px 只说一串数字）。
+                 并到这一行右边 —— 手机号本来就是「这个号」的注脚，
+                 而「充值/签约/绑卡去那边」那句下面 acc-note 已经说了。
+                 🔴 #wtPhoneShown 必须还在：判据和「换号了没」都靠它。 -->
+            <button class="row tap" id="wtOpenApp">
+              <span class="k">打开慧生活798</span>
+              <span class="rowend">
+                <span class="v muted" id="wtPhoneShown">—</span>
+                <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+              </span>
+            </button>
+            <!-- 「退出登录」2026-11-01 挪走（0.39.1）：账号管理里「设备登录 / 积分登录」
+                 各自已经有一个「退出」，这里再放一行红字就是第二个删除口，还占着一整行。 -->
           </div>
         </div>
+      </div>
 
-        <div class="card">
-          <!-- 0.33.0：「登录手机号」原来单独占一行（44px 只说一串数字）。
-               并到这一行右边 —— 手机号本来就是「这个号」的注脚，
-               而「充值/签约/绑卡去那边」那句下面 acc-note 已经说了。
-               🔴 #wtPhoneShown 必须还在：判据和「换号了没」都靠它。 -->
-          <button class="row tap" id="wtOpenApp">
-            <span class="k">打开慧生活798</span>
-            <span class="rowend">
-              <span class="v muted" id="wtPhoneShown">—</span>
-              <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-            </span>
-          </button>
-          <!-- 「退出登录」2026-11-01 挪走（0.39.1）：账号管理里「设备登录 / 积分登录」
-               各自已经有一个「退出」，这里再放一行红字就是第二个删除口，还占着一整行。 -->
+      <!-- ---------- 功能面板：趣智校园（宿舍热水）----------
+           2026-11-29 接入。用户：「在功能页的胶囊添加一个趣智校园」。
+           🔴 它和上面那块惠生活是**两家**、两套账号、两套凭据，
+              互不影响：这边没登录不该让那边显示「未登录」，反过来也一样。
+           🔴 所以两块各自有完整的「没登 / 已登」两态，不共用任何判据。
+           🔴 面板的 hidden 仍然只由 setFeat() 管（见上面那段注释）。 -->
+      <div class="featpane" id="featQzxy" data-feat="qzxy" role="tabpanel"
+           aria-labelledby="featB_qzxy" hidden>
+
+        <!-- 没登录：**和慧生活同一套做法** —— 这儿只留一句话，登录表在
+             「我的 → 账号管理 → 趣智校园」。2026-11-30 用户：「趣智校园的
+             账号登录也要做到我的-账号管理里面，和惠生活的登录显示逻辑一致」。
+             🔴 表单只有一份（在账号管理页）。两边各放一份就是两套校验、
+               两套倒计时，改一处必漏一处 —— 慧生活当年就是这么踩的。 -->
+        <div class="card wtpad" id="qzNeedLogin" hidden>
+          <h2 id="qzNeedTitle">还没登录趣智校园</h2>
+          <p class="sub" id="qzNeedSub">宿舍热水、使用码、消费记录都要先登录。</p>
+          <button class="btn primary block" id="qzGoLogin">去登录</button>
+        </div>
+
+        <!-- 已登录：余额 + 我的热水器 -->
+        <div id="qzOn" hidden>
+          <div class="card wtpad">
+            <div class="todohd"><span class="todotitle">余额</span></div>
+            <div class="wtpair">
+              <div class="wtpair-i">
+                <span class="wtpair-k">可用</span>
+                <!-- 🔴 null 走「没读到」，绝不兜底成 0 —— 和慧生活那条同一个规矩。 -->
+                <span class="wtpair-v" id="qzBalV">—</span>
+              </div>
+            </div>
+            <p class="tip note" id="qzBalTip" hidden></p>
+            <!-- 2026-11-30 用户：「余额下面不要退出登录那个按钮」。
+                 退出登录现在只在「我的 → 账号管理 → 趣智校园」那一行 ——
+                 功能页是拿来看数和开阀的，不是管账号的。 -->
+          </div>
+
+          <!-- 使用码：澡堂那台机器上要按/输入的 8 位数字。
+               🔴 从没领过的人服务端给的是 null（不是空串），所以「还没有码」
+                  和「没读到」必须是两句不同的话（见 qzPaintCode）。 -->
+          <div class="card wtpad">
+            <div class="todohd">
+              <span class="todotitle">使用码</span>
+              <span class="v muted" id="qzCodeState"></span>
+            </div>
+            <div class="wtpair">
+              <div class="wtpair-i">
+                <span class="wtpair-k">当前生效</span>
+                <span class="wtpair-v" id="qzCodeV">—</span>
+              </div>
+            </div>
+            <p class="tip note" id="qzCodeTip" hidden></p>
+            <div class="sheetbtns">
+              <button type="button" class="btn" id="qzCodeReset">重新领取</button>
+              <button type="button" class="btn" id="qzCodeGen">换一个</button>
+            </div>
+          </div>
+
+          <div class="card wtpad">
+            <div class="todohd">
+              <span class="todotitle">我的热水器</span>
+              <span class="v muted" id="qzDevN"></span>
+              <!-- 两条路都给：机器上那张码本来就是二维码（内容形如
+                   `KLCXKJ-Water,W,<12 位 MAC>`，见 API-qzxy.md 的蓝牙章），
+                   贴着扫最省事；擦花了或者相机不给权限就手输。
+                   🔴 2026-11-30 推翻上一版注释「没有二维码可扫」—— 那句是
+                      照抄了 Linyu 文档里「本 App 只支持手动输入」的字面意思，
+                      但同一份文档的扫码格式就摆在蓝牙那一章里。 -->
+              <span class="wtadd-hd">
+                <span class="wtadd-lb">添加</span>
+                <button class="wt-ico" id="qzDevScan" aria-label="扫码添加热水器">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 8.6V5.4h3.2M20 8.6V5.4h-3.2M4 15.4v3.2h3.2M20 15.4v3.2h-3.2"/>
+                    <path d="M4 12h16"/>
+                  </svg>
+                </button>
+                <button class="wt-ico" id="qzDevAdd" aria-label="输入设备码添加">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="2.6" y="5.4" width="18.8" height="13.2" rx="3.2"/>
+                    <g fill="currentColor" stroke="none">
+                      <circle cx="7.4" cy="9.5" r="1"/>
+                      <circle cx="12" cy="9.5" r="1"/>
+                      <circle cx="16.6" cy="9.5" r="1"/>
+                      <circle cx="7.4" cy="12.7" r="1"/>
+                      <circle cx="12" cy="12.7" r="1"/>
+                      <circle cx="16.6" cy="12.7" r="1"/>
+                    </g>
+                    <path d="M8.6 15.8h6.8"/>
+                  </svg>
+                </button>
+              </span>
+            </div>
+            <div id="qzDevs"></div>
+            <p class="tip note" id="qzDevTip" hidden></p>
+            <!-- 风险告知常驻一行：开阀会真的出水扣钱。别做成弹层拦住第一次用。 -->
+            <p class="tip note" id="qzRisk">开阀会真的出水并按量扣钱；设备码在机器上那张码里。</p>
+          </div>
+
+          <!-- 消费记录：按月拉，最近三个月合并成一列。
+               🔴 这里的金额是**元**（服务端给的是字符串 "0.08"），和用完水
+                  那次结算（单位厘）不是一套，别再除 1000。
+
+               2026-11-30 用户要求「加一个可收回的按钮」：默认收起，只在卡头
+               右侧留最近一笔（¥0.08 · 11-30），想看再展开。形状照抄「我的 →
+               慧生活」那张消费记录卡（#wtBillOpen / #wtBillBox），
+               不是新发明一个折叠控件。 -->
+          <div class="card wtpad">
+            <button type="button" class="todohd qzbill-hd" id="qzBillToggle"
+                    aria-expanded="false" aria-controls="qzBillBox">
+              <span class="todotitle">消费记录</span>
+              <span class="v muted" id="qzBillBrief"></span>
+              <svg class="rowico cpchev" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 6l6 6-6 6"/>
+              </svg>
+            </button>
+            <div id="qzBillBox" hidden>
+              <div id="qzBills"></div>
+              <p class="tip note" id="qzBillTip" hidden></p>
+              <button type="button" class="btn block" id="qzBillMore" hidden>加载更多</button>
+            </div>
+          </div>
+
         </div>
       </div>
 
@@ -1321,6 +1479,42 @@
           <!-- 🔴 说明用 .note（灰、左对齐）；出错才加 .bad。
                光写 .tip 是红字居中 —— 那是「错误」的样式，不是「提示」。 -->
           <p class="tip note" id="wtTip" hidden></p>
+        </div>
+      </div>
+
+      <!-- ---------- 趣智校园登录表 ----------
+           2026-11-30：登录搬到这里，和慧生活那张并排。
+           🔴 结构、id、报错位置全部照上面那张（#wtPhone / #wtSms / #wtSend /
+              #wtLogin / #wtTip 的翻版），因为登录函数是同一个形状的。
+           🔴 趣智校园**没有图形验证码**（文档 4.8：发码只认手机号 + 三个
+              固定参数），所以这张表比慧生活那张少一行 —— 不是漏了。 -->
+      <div id="qzOffAcc" hidden>
+        <div class="card wtpad">
+          <h2 id="qzLoginTitle">登录趣智校园</h2>
+          <p class="sub">宿舍热水用它，和学校账号、慧生活都不通用。只登一次。</p>
+          <p class="sub small" id="qzLoginWhy">短信验证码登录，不用密码。</p>
+        </div>
+
+        <div class="card wtpad">
+          <label class="field">
+            <span>手机号</span>
+            <input id="qzPhone" type="tel" inputmode="numeric" autocomplete="tel"
+                   maxlength="11" placeholder="趣智校园注册的手机号">
+          </label>
+
+          <label class="field">
+            <span>短信验证码</span>
+            <span class="wtcap">
+              <input id="qzSms" type="text" inputmode="numeric"
+                     autocomplete="one-time-code" maxlength="8" placeholder="手机收到的数字">
+              <button type="button" class="wtcap-send" id="qzSend">发送</button>
+            </span>
+          </label>
+
+          <button class="btn primary block" id="qzLogin">登录</button>
+          <button type="button" class="pwdlost" id="qzLoginCancel">取消</button>
+          <!-- 说明用 .note（灰、左对齐）；出错才加 .bad。 -->
+          <p class="tip note" id="qzLoginTip" hidden></p>
         </div>
       </div>
 

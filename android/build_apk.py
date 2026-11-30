@@ -46,8 +46,62 @@ JAVA = JDK / "bin" / "java.exe"
 JAVAC = JDK / "bin" / "javac.exe"
 KEYTOOL = JDK / "bin" / "keytool.exe"
 PKG = "com.nepu.dongyoutong"
-VERSION_NAME = "0.1.11"
-VERSION_CODE = 202
+# 🔴 版本号不在这里写：一律从 web/app.js 读（见 read_version）。
+#    以前是这边写一份、app.js 写一份，再由 check_version_consistency 核对 ——
+#    核对只能抓「不一致」，抓不住「两边一起改错」。现在只剩一个源头。
+def read_version():
+    """从 web/app.js 读出 (name, code, channel, seq)。
+
+    返回的 code 是**这次真要写进 APK 的那个 versionCode**：
+    正式版就是 APP_CODE；测试版是「版号带 - 10 + 序号」。
+    它必须和 App 里 APP_VER_CODE 用同一套算法 —— 那个数决定 App 认为
+    「对方是不是更新」，而 APK 的 versionCode 决定系统让不让覆盖安装。
+    两边算错任意一个，症状分别是「下了装不上」和「装上了还提示更新」。
+    """
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+
+    def grab(pattern, label):
+        m = re.search(pattern, js, re.M)
+        if not m:
+            raise SystemExit("web/app.js 里突然找不到 %s 了，版本号那段被改过？" % label)
+        return m.group(1)
+
+    name = grab(r"^const APP_VERSION = '([^']+)';", "APP_VERSION")
+    code = int(grab(r"^const APP_CODE = (\d+);", "APP_CODE"))
+    channel = grab(r"^const APP_CHANNEL = '([^']+)';", "APP_CHANNEL")
+    seq = int(grab(r"^const APP_BETA_SEQ = (\d+);", "APP_BETA_SEQ"))
+
+    if channel == "stable":
+        if seq:
+            raise SystemExit(
+                "APP_CHANNEL='stable' 但 APP_BETA_SEQ=%d；正式版必须归零。\n"
+                "否则同一版号下的正式包和测试包在清单里分不清谁是谁。" % seq)
+        # 整十规则只管测试版号怎么算，不该反过来卡住正式版构建：
+        # 202 是已经发出去的历史号，改它就等于把老用户挡在升级链外。
+        # 只提醒一句，真发 beta 时下面那段会拦住（它要求 band 整十）。
+        if code % 10:
+            # 纯 ASCII 前缀：GBK 控制台打不出 ⚠，会 UnicodeEncodeError 直接崩构建。
+            print("[warn] 正式版 APP_CODE=%d 不是 10 的倍数：这是 0.1.11 及以前"
+                  "的历史号，能用；但这一版不能发测试版。" % code)
+        return name, code, channel, 0
+    if channel != "beta":
+        raise SystemExit(
+            "APP_CHANNEL=%r 不是 'stable' 也不是 'beta'。\n"
+            "旧值 'local' 已经作废：通道决定读哪份清单，猜错就会\n"
+            "把测试包推给正式用户，这种事发出去收不回来。" % channel)
+    if not 1 <= seq <= 9:
+        raise SystemExit(
+            "测试版 APP_BETA_SEQ 必须在 1..9（当前 %d）。\n"
+            "到 10 就撞进下一个正式版的号段了，该发正式版了。" % seq)
+    band = code // 10 * 10
+    if code != band:
+        raise SystemExit(
+            "测试版的 APP_CODE 本身必须是 10 的倍数（当前 %d）：\n"
+            "它是这一版的 band，beta 号由 band-10+seq 算出来。" % code)
+    return name, band - 10 + seq, channel, seq
+
+
+VERSION_NAME, VERSION_CODE, VERSION_CHANNEL, VERSION_SEQ = read_version()
 MIN_SDK = 23
 TARGET_SDK = 33
 KEY_ALIAS = os.environ.get("DONGYOU_KEY_ALIAS", "dongyoutong")
@@ -78,15 +132,19 @@ def check_env():
 
 
 
+# UA 尾巴里那个完整字符串。测试版要带 -betaN：日志和求助截图里一眼能看出
+# 「这是测试包」，不用再去「我的 → 版本」对照。
+UA_TAG_VALUE = "DongYouTong/%s%s" % (
+    VERSION_NAME, "-beta%d" % VERSION_SEQ if VERSION_SEQ else "")
+
+
 def check_version_consistency():
-    js = (WEB / "app.js").read_text(encoding="utf-8")
-    for pattern, expected, label in (
-        (r"^const APP_VERSION = '([^']+)';", VERSION_NAME, "APP_VERSION"),
-        (r"^const APP_CODE = (\d+);", str(VERSION_CODE), "APP_CODE"),
-    ):
-        m = re.search(pattern, js, re.M)
-        if not m or m.group(1) != expected:
-            raise SystemExit("web/app.js 的 %s 与本地 APK 版本不一致" % label)
+    """核 APK 外壳里那几处写死的版本，别让「装上去的」和「显示的」对不上。
+
+    和 app.js 的比对已经没了 —— 版本号现在只有 app.js 一个源头，
+    read_version() 直接读它，再说「两边要一致」是句空话。
+    剩下的都是 app.js 管不到的地方：包名、桌面上的名字、UA 串。
+    """
     manifest = (HERE / "AndroidManifest.xml").read_text(encoding="utf-8")
     if 'package="%s"' % PKG not in manifest:
         raise SystemExit("AndroidManifest application ID 不一致")
@@ -94,8 +152,11 @@ def check_version_consistency():
     if 'name="app_name">东油通<' not in label:
         raise SystemExit("Android 应用名称不是东油通")
     java = (HERE / "src" / "com" / "nepu" / "dongyoutong" / "MainActivity.java").read_text(encoding="utf-8")
-    if "DongYouTong/" + VERSION_NAME not in java:
-        raise SystemExit("MainActivity User-Agent 版本不一致")
+    if UA_TAG_VALUE not in java:
+        raise SystemExit(
+            "MainActivity 的 UA_TAG 不对，应该是 %s。\n"
+            "位置：android/src/com/nepu/dongyoutong/MainActivity.java 第 46 行附近。"
+            % UA_TAG_VALUE)
 
 
 def stage_assets():
@@ -126,7 +187,9 @@ def compile_res(debug=False):
          "--manifest", HERE / "AndroidManifest.xml", "-A", BUILD / "assets",
          "--java", gen, "--min-sdk-version", str(MIN_SDK),
          "--target-sdk-version", str(TARGET_SDK), "--version-code", str(VERSION_CODE),
-         "--version-name", VERSION_NAME, res_zip]
+         # 测试包的 versionName 带序号（0.1.12 v2），和「我的 -> 版本」显示的一致。
+         "--version-name", VERSION_NAME + (" v%d" % VERSION_SEQ if VERSION_SEQ else ""),
+         res_zip]
     if debug:
         link.append("--debug-mode")
     run(link)
@@ -179,7 +242,11 @@ def sign(apk, debug=False):
     aligned = BUILD / "aligned.apk"
     run([BT / "zipalign.exe", "-f", "4", apk, aligned])
     DIST.mkdir(parents=True, exist_ok=True)
-    output = DIST / ("dongyoutong-%s%s.apk" % (VERSION_NAME, "-debug" if debug else ""))
+    # 测试包的文件名带上序号：dongyoutong-0.1.12-v2.apk。
+    # 必须和 App 里 updName() 拼出的那个名字一致 —— 更新器按清单里的文件名
+    # 去下载，两边对不上就 404，或者下到一份不是这个版的包。
+    stem = VERSION_NAME + ("-v%d" % VERSION_SEQ if VERSION_SEQ else "")
+    output = DIST / ("dongyoutong-%s%s.apk" % (stem, "-debug" if debug else ""))
     run([JAVA, "-jar", BT / "lib" / "apksigner.jar", "sign", "--ks", KEYSTORE,
          "--ks-key-alias", KEY_ALIAS, "--ks-pass", "pass:" + KS_PASS,
          "--key-pass", "pass:" + KS_PASS, "--min-sdk-version", str(MIN_SDK),

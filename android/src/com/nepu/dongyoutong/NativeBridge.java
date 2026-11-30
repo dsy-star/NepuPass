@@ -53,7 +53,12 @@ public class NativeBridge {
             if (!"https".equalsIgnoreCase(url.getProtocol())) return false;
             if (url.getPort() != -1 && url.getPort() != 443) return false;
             return host.equals("chaoxing.com") || host.endsWith(".chaoxing.com")
-                    || host.equals("ilife798.com") || host.endsWith(".ilife798.com");
+                    || host.equals("ilife798.com") || host.endsWith(".ilife798.com")
+                    // 2026-11-29：趣智校园（宿舍洗澡热水）。
+                    //   和 ilife798 是**同一类**：都是校园末端硬件平台的第三方
+                    //   HTTP 服务，本机凭据只发给它自己，不跨站。
+                    //   ⇒ 进请求闸是正经事，不是「顺手放开」。
+                    || host.equals("china-qzxy.cn") || host.endsWith(".china-qzxy.cn");
         } catch (Exception ignored) {
             return false;
         }
@@ -374,6 +379,34 @@ public class NativeBridge {
     @JavascriptInterface
     public void clearWater() {
         CredStore.clearWater();
+    }
+
+    // ---- 趣智校园（宿舍洗澡热水，2026-11-29）----
+    // 和上面那段慧生活一模一样的三件事：存 / 取 / 查状态。
+    // 🔴 别漏转发：0.23.0 就是漏了 saveWater，登录成功后 token 存不进去，
+    //    关掉 App 就得重登（见上面那段注释）。
+
+    /** 空串 = 存好了，其余是原因（界面应原样显示具体原因）。 */
+    @JavascriptInterface
+    public String saveQzxy(String json) {
+        return CredStore.saveQzxy(json);
+    }
+
+    /** 取回 JSON。解不开返回空串（当作没登录），不把异常抛给 JS。 */
+    @JavascriptInterface
+    public String loadQzxy() {
+        return CredStore.loadQzxy();
+    }
+
+    /** "none" / "ok" / "broken"，用来区分「没登录」和「存着但解不开」。 */
+    @JavascriptInterface
+    public String qzxyState() {
+        return CredStore.qzxyState();
+    }
+
+    @JavascriptInterface
+    public void clearQzxy() {
+        CredStore.clearQzxy();
     }
 
     // ---- 学习通（作业待办）----

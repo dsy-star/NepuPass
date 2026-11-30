@@ -6367,6 +6367,555 @@
     throw wErr(msg || (what + '没成功'), 'biz', code);
   }
 
+  // ------------------------------------------------------ 趣智校园（宿舍洗澡热水）
+  //
+  // 2026-11-29 接入。契约照第三方客户端 Linyu 的 `API-qzxy.md` 实现，
+  // **不抓包、不逆向官方 App**。
+  //
+  // 🔴 四件必须先知道的事（都是文档里踩过的坑，这里不重犯）：
+  //    ① 服务端**没有 CORS**（响应头只有 `Vary: Origin`），网页版 fetch 必被拦
+  //       ⇒ 只能走原生桥 `pfHttp` → `Android.req2`。这也是这一整块只活在
+  //       native.js 里的原因。
+  //    ② 认证参数**每一个请求都要带**：GET 放 query、POST 放表单字段。
+  //       `telephone` 和 `telPhone` 两个都要传、值相同，少一个就是
+  //       `errorCode:1 手机号不能为空`，而 **HTTP 仍然是 200** —— 软失败，
+  //       只判 HTTP 永远查不出来。
+  //    ③ `version` 写死 6.5.28（官方 Android 客户端版本）。服务端按它决定
+  //       返回哪套结构，漏了不会报错，只会拿到「另一个版本」的响应。
+  //    ④ 密码传输格式是 `md5(明文)` 取**后 10 位大写**，不是常规 md5。
+  //
+  // ⚠️ 蓝牙直连**没有实现**：本项目的 AndroidManifest 里一条 BLE 权限都没有。
+  //    这里只做「云端设备」那半套（服务器下发指令、服务器计费）。
+  var QZ = {
+    BASE: 'https://v3-api.china-qzxy.cn',
+    VER: '6.5.28',
+    PHONE_SYS: 'android',
+    // 发短信验证码的签名盐。`secret = md5(前3位 + 后4位 + 这个)`，32 位小写。
+    // 它**只跟手机号有关**，不是每台设备一个随机数。
+    SMS_SALT: 'klcx',
+  };
+
+  function qzErr(msg, kind, code) {
+    var e = new Error(msg);
+    e.kind = kind || 'net';
+    e.code = (code == null ? null : code);
+    return e;
+  }
+
+  /** 密码 → 服务端要的那 10 位。md5 后取**后 10 位大写**。 */
+  function qzPwd(pwd) {
+    var h = wMd5(String(pwd == null ? '' : pwd));
+    return h.length >= 10 ? h.slice(-10).toUpperCase() : h.toUpperCase();
+  }
+
+  /** 发码签名。`md5(前3位 + 后4位 + "klcx")`，32 位小写。 */
+  function qzSmsSecret(phone) {
+    var p = String(phone || '');
+    return wMd5(p.slice(0, 3) + p.slice(-4) + QZ.SMS_SALT);
+  }
+
+  /** 认证参数。**GET 和 POST 都要这一整套**，别只给 POST 带。 */
+  function qzAuth(c) {
+    var phone = String((c && c.telephone) || '');
+    return {
+      loginCode: String((c && c.loginCode) || ''),
+      userId: String((c && c.userId) || ''),
+      accountId: String((c && c.accountId) || ''),
+      projectId: String((c && c.projectId) || ''),
+      telephone: phone,
+      // 🔴 历史遗留：值和 telephone 一样，但**必须单独传一份**。
+      telPhone: phone,
+      phoneSystem: QZ.PHONE_SYS,
+      version: QZ.VER,
+    };
+  }
+
+  /** 「是不是被挤下去了」。文档给的关键词，加上 401/403。 */
+  function qzKicked(status, msg) {
+    if (status === 401 || status === 403) return true;
+    return /登录|token|失效|过期|认证|未登录|请重新/i.test(String(msg || ''));
+  }
+
+  /** 统一判 envelope。`success` 为真 **且** `errorCode` 为 0 才算成。
+   *
+   *  🔴 两件事分开报（2026-11-29 照文档的踩坑记录）：
+   *     · `errorCode: 307` 是**设备占用**，不是错误 —— `success` 会是多少
+   *       都得当成「有人在用」这一种情况处理，交回调用方；
+   *     · `errorCode: 1` + HTTP 200 是**最常见的软失败**（「网络通讯慢，请稍后
+   *       再试」「手机号不能为空」都走这条），只看 HTTP 会当成成功。 */
+  function qzCheck(js, what) {
+    var code = Number(js && js.errorCode);
+    var ok = !!(js && js.success) && (code === 0 || (isFinite(code) && code === 0));
+    if (ok) return js.data;
+    var msg = String((js && js.errorMessage) || '').trim();
+    if (code === 307) throw qzErr(msg || '设备正在被使用', 'busy', 307);
+    if (qzKicked(200, msg)) throw qzErr('登录已过期，请重新登录', 'auth', code);
+    throw qzErr(msg || (what + '没成功'), 'biz', code);
+  }
+
+  /** 一个请求。`params` 是业务参数，`body` 为真时走 POST（表单编码）。 */
+  async function qzReq(method, path, params, c) {
+    var all = {};
+    var k;
+    for (k in (params || {})) {
+      if (Object.prototype.hasOwnProperty.call(params, k)) all[k] = params[k];
+    }
+    if (c) {
+      var au = qzAuth(c);
+      for (k in au) {
+        if (Object.prototype.hasOwnProperty.call(au, k)) all[k] = au[k];
+      }
+    }
+    var url = QZ.BASE + path;
+    var body = '';
+    var headers = {
+      'Accept': 'application/json, text/plain, */*',
+      'Accept-Language': 'zh-Hans-CN;q=1',
+    };
+    if (method === 'GET') {
+      var qs = form(all);
+      if (qs) url += (url.indexOf('?') >= 0 ? '&' : '?') + qs;
+    } else {
+      body = form(all);
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    }
+    var r;
+    try {
+      r = await pfHttp(method, url, body, headers);
+    } catch (e) {
+      throw qzErr('连不上趣智校园：' + ((e && e.message) || e), 'net');
+    }
+    if (!r || !r.status) throw qzErr('趣智校园没响应', 'net');
+    var js = null;
+    try { js = JSON.parse(r.body); } catch (e) {
+      // 网关 502 会直接甩一段 HTML 回来 —— 那种情况说「在维护」比说
+      // 「解析失败」有用。
+      if (r.status !== 200) throw qzErr('趣智校园没响应（' + r.status + '）', 'net');
+      throw qzErr('趣智校园可能在维护，请稍后再试', 'data');
+    }
+    if (!js || typeof js !== 'object') throw qzErr('趣智校园返回了看不懂的东西', 'data');
+    // 401/403 或者文案里带「登录失效」—— 两种都得让上层去重新登录，
+    // 别把它当成普通业务错误吞掉（那会让用户一直点、一直失败）。
+    if (qzKicked(r.status, (js && js.errorMessage) || '')) {
+      throw qzErr('登录已过期，请重新登录', 'auth', Number(js && js.errorCode));
+    }
+    return js;
+  }
+
+  function qzLoad() {
+    if (!(window.Android && typeof Android.loadQzxy === 'function')) return null;
+    var s = '';
+    try { s = String(Android.loadQzxy() || ''); } catch (e) { return null; }
+    if (!s) return null;
+    var d;
+    try { d = JSON.parse(s); } catch (e) { return null; }
+    if (!d || typeof d !== 'object' || !d.loginCode) return null;
+    if (!Array.isArray(d.devs)) d.devs = [];
+    return d;
+  }
+
+  /** 存。空串 = 成功，其余是原因（和 `saveWater` 同构）。
+   *  🔴 `'none'` 有来历：0.23.0 就是 NativeBridge 漏了转发，登录成功却提示
+   *     「存不进本机」。这次两边的对账已经在 check_bridge_methods 里。 */
+  function qzSave(obj) {
+    if (!(window.Android && typeof Android.saveQzxy === 'function')) return 'none';
+    try { return String(Android.saveQzxy(JSON.stringify(obj)) || ''); }
+    catch (e) { return 'fail: ' + ((e && e.message) || e); }
+  }
+
+  /** 「没登录」和「存着但解不开」要分开说，理由同 wBroken。 */
+  function qzBroken() {
+    if (!(window.Android && typeof Android.qzxyState === 'function')) return false;
+    try { return String(Android.qzxyState() || '') === 'broken'; }
+    catch (e) { return false; }
+  }
+
+  /** 把登录响应落盘。两种登录方式返回的字段**完全一致**，所以只有这一份。
+   *  `keep` = 老状态，用来**保住已添加的设备**（重登不该把设备列表清空）。 */
+  function qzPersist(data, phone, keep) {
+    var d = data || {};
+    var ua = (d.userAccount && typeof d.userAccount === 'object') ? d.userAccount : {};
+    var st = {
+      loginCode: String(d.loginCode || ''),
+      userId: String(d.userId || ''),
+      accountId: String(ua.accountId == null ? '' : ua.accountId),
+      projectId: String(ua.projectId == null ? '' : ua.projectId),
+      telephone: String(d.telephone || phone || ''),
+      name: String(ua.name || ''),
+      at: Date.now(),
+      devs: Array.isArray(keep && keep.devs) ? keep.devs : [],
+    };
+    if (!st.loginCode) throw qzErr('登录成功了，但没拿到登录凭据，请重试', 'data');
+    if (!st.accountId || !st.projectId) {
+      // 没账户 = 这个手机号还没被学校项目关联，后面每个接口都会软失败。
+      // 与其让用户点一堆「没反应」，不如现在就说清楚。
+      throw qzErr('这个手机号还没绑定学校的趣智校园项目，'
+                  + '先在官方「趣智校园」App 里登录一次再回来', 'biz');
+    }
+    var why = qzSave(st);
+    return { ok: true, soft: why !== '' && why !== 'none', save: why };
+  }
+
+  function qzInt(v) {
+    if (v == null || typeof v === 'boolean') return null;
+    if (typeof v === 'number') return isFinite(v) ? Math.trunc(v) : null;
+    var n = parseFloat(String(v).trim());
+    return isFinite(n) ? Math.trunc(n) : null;
+  }
+
+  var QzxyApi = {
+    /** 这个壳能不能用（网页版、老 APK 都没有 req2 / saveQzxy）。 */
+    available: function () {
+      return !!(window.Android && typeof Android.req2 === 'function'
+                && typeof Android.saveQzxy === 'function');
+    },
+
+    state: function () {
+      var st = qzLoad();
+      if (!st) {
+        return { ok: true, linked: false, broken: qzBroken(),
+                 available: QzxyApi.available() };
+      }
+      return {
+        ok: true, linked: true,
+        name: String(st.name || ''),
+        phone: String(st.telephone || ''),
+        devs: Array.isArray(st.devs) ? st.devs : [],
+        available: QzxyApi.available(),
+      };
+    },
+
+    /** 发短信验证码。**不需要登录态** —— 它就是拿去换登录态的第一步。 */
+    sendSms: async function (phone) {
+      var p = String(phone || '').trim();
+      if (!/^\d{11}$/.test(p)) throw qzErr('手机号要 11 位数字', 'biz');
+      var js = await qzReq('GET', '/user/verification/code/get', {
+        telephone: p, typeId: '3', platform: '1', secret: qzSmsSecret(p),
+      }, null);
+      qzCheck(js, '发验证码');
+      return true;
+    },
+
+    /** 短信验证码登录。没注册过的手机号**会自动注册**（文档 4.8）。 */
+    loginSms: async function (phone, code) {
+      var p = String(phone || '').trim();
+      var c = String(code || '').trim();
+      if (!/^\d{11}$/.test(p)) throw qzErr('手机号要 11 位数字', 'biz');
+      if (!/^\d{4,8}$/.test(c)) throw qzErr('验证码不对', 'biz');
+      var js = await qzReq('POST', '/user/registerAndLogin', {
+        telephone: p, smsCode: c, type: '5',
+        phoneSystem: QZ.PHONE_SYS, version: QZ.VER,
+      }, null);
+      return qzPersist(qzCheck(js, '登录'), p, qzLoad());
+    },
+
+    /** 密码登录。**只给「用户自己设过密码」的那批人** ——
+     *  用验证码注册的账号根本没有密码（文档 1 节末的 ⚠️）。 */
+    loginPwd: async function (phone, pwd) {
+      var p = String(phone || '').trim();
+      var pw = String(pwd || '');
+      if (!/^\d{11}$/.test(p)) throw qzErr('手机号要 11 位数字', 'biz');
+      if (!pw) throw qzErr('请填密码', 'biz');
+      var js = await qzReq('POST', '/user/login', {
+        telephone: p, password: qzPwd(pw), phoneSystem: QZ.PHONE_SYS,
+        type: '0', version: QZ.VER,
+      }, null);
+      return qzPersist(qzCheck(js, '登录'), p, qzLoad());
+    },
+
+    logout: function () {
+      if (window.Android && typeof Android.clearQzxy === 'function') {
+        try { Android.clearQzxy(); } catch (e) { /* 清不掉也只是下次要重登 */ }
+      }
+      return { ok: true };
+    },
+
+    /** 钱包余额。`money` 是**字符串**，`accountRealMoney` 才是数。 */
+    balance: async function () {
+      var st = qzLoad();
+      if (!st) throw qzErr('还没登录', 'auth');
+      var js = await qzReq('GET', '/account/wallet', {}, st);
+      var d = qzCheck(js, '读余额') || {};
+      var total = wNum(d.money);
+      return {
+        money: total == null ? wNum(d.accountRealMoney) : total,
+        real: wNum(d.accountRealMoney),
+        given: wNum(d.accountGivenMoney),
+      };
+    },
+
+    /** 加一台设备：用扫码/手动得到的 MAC 换完整信息。
+     *
+     *  🔴 服务端**没有**「我的设备列表」这个接口，只有按 MAC 查。
+     *     所以设备列表是本机存的，MAC 是唯一的钥匙。 */
+    addDevice: async function (mac) {
+      var st = qzLoad();
+      if (!st) throw qzErr('还没登录', 'auth');
+      var m = String(mac || '').trim().toUpperCase();
+      if (!/^[0-9A-F]{12}$/.test(m)) {
+        throw qzErr('这不是趣智校园的设备码（应该是 12 位十六进制）', 'biz');
+      }
+      var js = await qzReq('GET', '/device/info/mac',
+                           { macAddress: m }, st);
+      var d = qzCheck(js, '读设备信息') || {};
+      var sn = String(d.snCode || '').trim();
+      if (!sn) {
+        throw qzErr('这台设备没给序列号，用不了；可能还没在这所学校上线', 'biz');
+      }
+      var one = {
+        mac: m,
+        sn: sn,
+        name: String(d.deviceName || sn),
+        // 🔴 设备可能属于**另一个项目**（别的校区），文档明说
+        //    「projectId 可能与登录默认项目不同」。留着它，将来要按设备切项目。
+        projectId: d.projectId == null ? '' : String(d.projectId),
+        ble: !!d.isBle,
+        at: Date.now(),
+      };
+      var devs = (Array.isArray(st.devs) ? st.devs : [])
+        .filter(function (x) { return String(x && x.mac || '') !== m; });
+      devs.push(one);
+      st.devs = devs;
+      var why = qzSave(st);
+      return { ok: true, dev: one, save: why };
+    },
+
+    removeDevice: function (mac) {
+      var st = qzLoad();
+      if (!st) return { ok: false, error: '还没登录' };
+      var m = String(mac || '').trim().toUpperCase();
+      st.devs = (Array.isArray(st.devs) ? st.devs : [])
+        .filter(function (x) { return String(x && x.mac || '') !== m; });
+      qzSave(st);
+      return { ok: true };
+    },
+
+    /** 这台设备现在有没有单在跑。
+     *
+     *  🔴 `errorCode: 307` 表示**设备被占用**（可能是别人的），这时 `success`
+     *     是 false —— 只看 success 会把它当成网络错误，然后用户点「开始」
+     *     一直失败也不知道为什么。 */
+    using: async function (sn) {
+      var st = qzLoad();
+      if (!st) throw qzErr('还没登录', 'auth');
+      var js;
+      try {
+        js = await qzReq('POST', '/order/tcpDevice/query/rateOrder/using',
+                         { xfModel: '0', snCode: String(sn || '') }, st);
+      } catch (e) {
+        if (e && e.kind === 'busy') {
+          return { busy: true, mine: false, orderNo: '' };
+        }
+        throw e;
+      }
+      var code = Number(js && js.errorCode);
+      if (code === 307) return { busy: true, mine: false, orderNo: '' };
+      // 🔴 「没有进行中的订单」服务端是**正常响应**：`success:true`、
+      //    `errorCode:0`、`data:{orderNo:null}`（文档 4.3 的两段样本）。
+      //    所以这里**别把业务错误当成「空着」** —— 那等于把「设备忙 / 参数
+      //    不对 / 序列号不认识」全说成「水已经停了」，而水可能还在流、
+      //    还在扣钱。宁可说「没确认到」，也不能报一句假的「已关闭」。
+      var d = qzCheck(js, '查订单') || {};
+      var no = String(d.orderNo == null ? '' : d.orderNo).trim();
+      return { busy: !!no, mine: !!no && d.isOwner === true, orderNo: no };
+    },
+
+    /** 开始用水。
+     *
+     *  🔴 两个接口，**不能只发第一个**：
+     *     `rateOrder` 只是「下发开阀指令」，它返回的 `data` 是 null；
+     *     真正的 `orderNo` 在紧接着的 `downRateResult` 里 ——
+     *     文档明确写过，早期客户端以为要等 MQTT/轮询，结果「开完马上停」
+     *     时拿不到 orderNo，关阀和结算全都做不了。
+     *     ⇒ 这里发完指令立刻查结果，最多等 ~6 秒。 */
+    start: async function (sn) {
+      var st = qzLoad();
+      if (!st) throw qzErr('还没登录', 'auth');
+      var s = String(sn || '');
+      if (!s) throw qzErr('没给设备序列号', 'biz');
+      var js = await qzReq('POST', '/order/tcpDevice/downRate/rateOrder',
+                           { xfModel: '0', snCode: s }, st);
+      qzCheck(js, '开阀');
+      // 拿到「指令已受理」之后才去问结果。问不到也算开着了（见下）。
+      var wait = 700;
+      for (var i = 0; i < 9; i++) {
+        var rj = await qzReq('POST', '/order/tcpDevice/query/downRateResult',
+                             { snCode: s }, st);
+        var code = Number(rj && rj.errorCode);
+        if (code === 0 && rj && rj.success) {
+          var d = rj.data || {};
+          var no = String(d.orderNo == null ? '' : d.orderNo).trim();
+          if (no) {
+            return {
+              orderNo: no, sn: s,
+              // 服务端当前时间（Unix **秒**），不是下单时间。只用来对表。
+              at: qzInt(d.createTime) || Math.floor(Date.now() / 1000),
+              // 自动关停秒数。文档说字段名是反推的、抓包时被截断过 ⇒
+              // 读不到就当 0（= 不知道），**绝不编一个数出来做倒计时**。
+              autoOff: qzInt(d.autoDisConTime) || 0,
+              wait: false,
+            };
+          }
+        }
+        await new Promise(function (r) { setTimeout(r, wait); });
+        wait = Math.min(1000, wait + 100);
+      }
+      // 六秒还没确认：**不报失败**。指令已经发出去了，水可能已经在流 ——
+      // 报「失败」会让用户再点一次，那就是重复下单。给一个空 orderNo，
+      // 让界面说「已经开着了，但还没拿到订单号，停止可能要重试」。
+      return { orderNo: '', sn: s, wait: true,
+               at: Math.floor(Date.now() / 1000), autoOff: 0 };
+    },
+
+    /** 停止用水，并按文档的规矩**复核**。
+     *
+     *  🔴 文档 4.4.1 那条踩坑记录很硬：`closeOrder/result/query` 的成功响应里
+     *     `data` 是 **null**，早期客户端拿它判「关阀成功」，`d == null` 永远成立
+     *     ⇒ 第一轮就跳出循环。那段「确认」只验证了 HTTP 请求成功，跟水关没关
+     *     没有半点关系。
+     *     所以这里**不看那个接口**，只反复查 `queryUsing` 是不是空了，
+     *     最多 9 次 / 总预算 9 秒（和 Linyu 3.1.2 一样）。 */
+    stop: async function (sn, orderNo) {
+      var st = qzLoad();
+      if (!st) throw qzErr('还没登录', 'auth');
+      var s = String(sn || '');
+      if (!s) throw qzErr('没给设备序列号', 'biz');
+      var no = String(orderNo || '').trim();
+      var js = await qzReq('POST', '/order/tcpDevice/closeOrder',
+                           { snCode: s, orderNo: no }, st);
+      var code = Number(js && js.errorCode);
+      // `success` 为真 = 受理；`307` / 文案带「已在」= 也进复核（文档原话）。
+      var accepted = (js && js.success) || code === 307
+        || /已在/.test(String((js && js.errorMessage) || ''));
+      if (!accepted) qzCheck(js, '关阀');
+
+      var endAt = Date.now() + 9000;
+      var tries = 0;
+      while (Date.now() < endAt && tries < 9) {
+        tries++;
+        var u;
+        try {
+          u = await QzxyApi.using(s);
+        } catch (e) {
+          // 查不到状态**不代表关了**，但也**不能猜成关了**：留着「还没确认」，
+          // 让用户能再点一次。
+          // 两种原因要分开说，别一律报「网络断了」：
+          //   · net / data = 真的没连上 / 答的东西看不懂
+          //   · biz = 服务端答了话但说这事不行（序列号不认识之类）
+          var why = (e && (e.kind === 'biz' || e.kind === 'auth'))
+            ? ((e && e.message) || '服务端没确认')
+            : '网络断了，没确认到水停没停';
+          return { closed: false, why: why, tries: tries };
+        }
+        if (!u.busy) return { closed: true, tries: tries };
+        // 设备已经换到别人的另一笔单上 ⇒ 原来那笔结束了。
+        if (u.orderNo && no && u.orderNo !== no) {
+          return { closed: true, moved: true, tries: tries };
+        }
+        await new Promise(function (r) { setTimeout(r, 1000); });
+      }
+      return { closed: false, why: '还没确认到设备空闲', tries: tries };
+    },
+
+    /** 这次用了多少钱。
+     *
+     *  🔴 `consumeMoney` 的单位是**厘**，不是元（文档 4.11 有实测对比：
+     *     同一笔 0.04 元的账，这里返回 `40`，账单列表返回 `"0.04"`）。
+     *     忘了除 1000 不是报错，而是**静默错 1000 倍** —— 用了四分钱
+     *     界面写「¥40.00」。所以这里除法就写在返回值上，不给调用方机会忘。 */
+    consume: async function (sn, orderNo) {
+      var st = qzLoad();
+      if (!st) throw qzErr('还没登录', 'auth');
+      var js = await qzReq('POST', '/order/consumeOrder/result/query',
+                           { snCode: String(sn || ''),
+                             orderNo: String(orderNo || '') }, st);
+      var d = qzCheck(js, '查结算') || {};
+      var li = wNum(d.consumeMoney);
+      return {
+        // null = 还没出账（**不是 0 元**，别拿 0 冒充）
+        money: li == null ? null : li / 1000,
+        at: String(d.consumeDate || d.consumeTime || ''),
+      };
+    },
+
+    /** 看一眼当前生效的使用码。**只读，不改任何东西。**
+     *
+     *  🔴 从没领过码的用户 `useCode` 返回的是 `null`（不是空串、不是 0），
+     *     所以这里多给一个 `got` —— 界面必须能分清「还没拉到」和「服务端说
+     *     这人还没有码」，否则永远卡在「加载中」。
+     *  🔴 `resetAvailability` 是「今天还能不能**领取**」（1 次/天），和
+     *     `remainTimes`（还能换几次候选，20 次/天）不是一回事，别混着用。 */
+    useCode: async function () {
+      var st = qzLoad();
+      if (!st) throw qzErr('还没登录', 'auth');
+      var js = await qzReq('GET', '/account/useCode/new', {}, st);
+      var d = qzCheck(js, '读使用码') || {};
+      var code = String(d.useCode == null ? '' : d.useCode);
+      return {
+        got: !!code,
+        code: code,
+        status: wNum(d.useCodeStatus),
+        startAt: String(d.useCodeStartTime || ''),
+        expireAt: String(d.useCodeExpiringTime || ''),
+        canReset: wNum(d.resetAvailability) === 1,
+        resetNote: String(d.resetAvailabilityWarMark || ''),
+      };
+    },
+
+    /** 换一张**候选**码。
+     *
+     *  🔴 这一步**不改生效码** —— 只有 `useCodeSet` 才改。换出来不 set 就作废，
+     *     而且服务端只给 3 分钟去领取（倒计时在界面上）。
+     *  🔴 每天 20 次额度，`remain` 是换完之后还剩几次。 */
+    useCodeGenerate: async function () {
+      var st = qzLoad();
+      if (!st) throw qzErr('还没登录', 'auth');
+      var js = await qzReq('POST', '/account/useCode/new/generate', {}, st);
+      var d = qzCheck(js, '换使用码') || {};
+      var code = String(d.useCode == null ? '' : d.useCode);
+      if (!code) throw qzErr('换出来的码是空的，稍后再试', 'data');
+      return { code: code, remain: wNum(d.remainTimes) };
+    },
+
+    /** 让候选码生效。**唯一会真正改掉生效码的一步。** */
+    useCodeSet: async function (code) {
+      var st = qzLoad();
+      if (!st) throw qzErr('还没登录', 'auth');
+      var c = String(code || '').trim();
+      if (!/^\d{6,12}$/.test(c)) throw qzErr('码不对', 'biz');
+      var js = await qzReq('POST', '/account/useCode/new/set', { useCode: c }, st);
+      qzCheck(js, '领取使用码');
+      return { ok: true, code: c };
+    },
+
+    /** 某个月的消费账单。
+     *
+     *  🔴 `consumeMoney` 这里是**元、字符串**（"0.08"），和
+     *     `consumeOrder/result/query` 那个「厘」不是一套 —— 别再除 1000，
+     *     除一次就少两个数量级。
+     *  🔴 `billRequestType`：默认项目传 `2`（其他已关联项目传 `0`）。 */
+    bills: async function (month) {
+      var st = qzLoad();
+      if (!st) throw qzErr('还没登录', 'auth');
+      var m = String(month || '');
+      if (!/^\d{4}-\d{2}$/.test(m)) throw qzErr('月份要是 yyyy-MM', 'biz');
+      var js = await qzReq('GET', '/order/query/account/bill/list',
+                           { month: m, billRequestType: '2' }, st);
+      var arr = qzCheck(js, '读账单');
+      if (arr && !Array.isArray(arr) && Array.isArray(arr.list)) arr = arr.list;
+      if (!Array.isArray(arr)) return [];
+      return arr.map(function (x) {
+        var b = (x && x.consumeBillDTO) || {};
+        return {
+          id: String(b.orderId == null ? '' : b.orderId),
+          at: String(b.consumeDate || ''),
+          money: wNum(b.consumeMoney),
+          desc: String(b.description || ''),
+        };
+      });
+    },
+  };
+
   var NativeApi = {
     /** 把一场考试交给系统日历（Java 侧见 NativeBridge.addCalendar）。
      *
@@ -6490,10 +7039,90 @@
       }
       if (path === '/api/state') return { ok: true, bound: false, credState: 'none' };
       if (path !== '/api/state' && path.indexOf('/api/water/') !== 0 &&
-          path.indexOf('/api/cx/') !== 0) {
+          path.indexOf('/api/cx/') !== 0 && path.indexOf('/api/qzxy/') !== 0) {
         return { ok: false, kind: 'school_not_configured', error: '东油适配中' };
       }
       try {
+        // ---------------- 趣智校园（宿舍洗澡热水） ----------------
+        // 2026-11-29 接入。接口名和 app.js 那边**一一对应**，所以界面只写一套。
+        if (path === '/api/qzxy/state') return QzxyApi.state();
+        if (path === '/api/qzxy/sms') {
+          await QzxyApi.sendSms(body.phone);
+          return { ok: true };
+        }
+        if (path === '/api/qzxy/login') {
+          // 两种登录方式返回的字段完全一样，界面只关心「成不成」+ 存没存住。
+          var ql = body.password
+            ? await QzxyApi.loginPwd(body.phone, body.password)
+            : await QzxyApi.loginSms(body.phone, body.sms);
+          if (ql.save && ql.save !== '' && ql.save !== 'none') {
+            // 存失败要**报出来**，不能当成登录成功 —— 用户关掉 App 就得重登，
+            // 而屏幕上刚说了「登录成功」。
+            return { ok: false, error: '登录成功了，但凭据存不进本机（'
+                     + ql.save + '），下次打开要重新登录', kind: 'save' };
+          }
+          return { ok: true, soft: !!ql.soft };
+        }
+        if (path === '/api/qzxy/logout') return QzxyApi.logout();
+        if (path === '/api/qzxy/dev-add') {
+          var qa = await QzxyApi.addDevice(body.mac);
+          return { ok: true, dev: qa.dev };
+        }
+        if (path === '/api/qzxy/dev-del') {
+          return QzxyApi.removeDevice(body.mac);
+        }
+        if (path === '/api/qzxy/home') {
+          var gq = QzxyApi.state();
+          if (!gq.linked) return { ok: false, error: '还没登录趣智校园', kind: 'auth' };
+          var qout = { ok: true };
+          // 余额和订单分开报错：一个挂了不该把另一个也变成「读不到」。
+          try {
+            qout.balance = await QzxyApi.balance();
+          } catch (e1) {
+            if (e1 && e1.kind === 'auth') {
+              return { ok: false, error: e1.message, kind: 'auth' };
+            }
+            qout.balance = null;
+            qout.balanceError = (e1 && e1.message) || String(e1);
+          }
+          qout.devs = Array.isArray(gq.devs) ? gq.devs : [];
+          return qout;
+        }
+        if (path === '/api/qzxy/using') {
+          var qu = await QzxyApi.using(body.sn);
+          return { ok: true, busy: qu.busy, mine: qu.mine, orderNo: qu.orderNo };
+        }
+        if (path === '/api/qzxy/start') {
+          var qs = await QzxyApi.start(body.sn);
+          return { ok: true, orderNo: qs.orderNo, wait: !!qs.wait,
+                   at: qs.at, autoOff: qs.autoOff };
+        }
+        if (path === '/api/qzxy/stop') {
+          var qp = await QzxyApi.stop(body.sn, body.orderNo);
+          return { ok: true, closed: !!qp.closed, why: qp.why || '',
+                   moved: !!qp.moved, tries: qp.tries };
+        }
+        if (path === '/api/qzxy/consume') {
+          var qc = await QzxyApi.consume(body.sn, body.orderNo);
+          return { ok: true, money: qc.money, at: qc.at };
+        }
+        if (path === '/api/qzxy/usecode') {
+          var qu0 = await QzxyApi.useCode();
+          qu0.ok = true;
+          return qu0;
+        }
+        if (path === '/api/qzxy/usecode-gen') {
+          var ug = await QzxyApi.useCodeGenerate();
+          return { ok: true, code: ug.code, remain: ug.remain };
+        }
+        if (path === '/api/qzxy/usecode-set') {
+          await QzxyApi.useCodeSet(body.code);
+          return { ok: true };
+        }
+        if (path === '/api/qzxy/bills') {
+          var qb2 = await QzxyApi.bills(body.month);
+          return { ok: true, items: qb2 };
+        }
         // ---------------- 慧生活798（直饮水） ----------------
         // 和 bridge.py 的 /api/water/* **一一对应**（路径、字段、错误形状都一样），
         // 所以 app.js 那边只写一套，不用 `if (NATIVE)` 分叉。
