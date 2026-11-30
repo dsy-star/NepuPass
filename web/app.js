@@ -122,12 +122,16 @@ const APP_CODE = 2040;
  *
  * 🔴 2026-11-29 之前这里是 'local' —— 测试版**根本不进任何清单**，
  *    只能把手上的包装上去试，等于「测试通道」这个名字有名无实。
- *    现在这个值真正决定通道（见下面的 updSrc()），两种包都发得出去：
+ *    现在这个值真正决定通道（见下面的 updTracks()），两种包都发得出去：
  *
- *      'stable'  正式版包：默认读正式清单；用户在设置里打开「接收测试版」
- *                才会去读测试清单（相当于自愿当试验用户）。
- *      'beta'    测试版包：**强制**读测试清单，切不回正式清单 ——
- *                它自己的 code 就排在正式版的号码段里，退回去等于版本倒退。
+ *      'stable'  正式版包：默认只读正式清单；用户在设置里打开「接收测试版」
+ *                才会连测试清单一起读（相当于自愿当试验用户）。
+ *      'beta'    测试版包：**同时**读测试清单和正式清单，谁的 code 大用谁的。
+ *                它读得到正式版，所以 0.2.3 正式版发出来那天，装着
+ *                0.2.2 v1 的人会被正常提示升级上去（2026-11-30 之前不是这样，
+ *                那时候它只读测试清单，于是只能收到下一个测试版）。
+ *                但界面上仍然不给切通道：手上这个包的 code 排在测试段里，
+ *                自己切也会被正式版判成「有新版本」，那个开关是假的。
  *
  * 🔴 两边对不上的后果很隐蔽，所以 build_apk.py 会核这一项：
  *    'beta' 的包不许当正式清单发（code 撞号），'stable' 的包不许进测试清单
@@ -142,7 +146,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 1;
+const APP_BETA_SEQ = 2;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -485,6 +489,14 @@ function applyTheme(mode) {
   document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
     meta.content = dark ? '#101010' : '#f7f7f7';
   });
+  // 🔴 这句放在最后是因为它只影响**原生外壳**（状态栏、导航栏、WebView 底色），
+  //    网页的深浅在这之前已经算完画完了。
+  //    2026-11-30 第二次修之前，这个顺序是个坑：`isDark()` 当时走
+  //    `isDarkTheme()`，而它在 themeMode 为 light/dark 时直接返回那个值 ——
+  //    于是「先点浅色、再切跟随系统」时，上面那句 systemPrefersDark() 问到的
+  //    还是上一次的 light，页面落浅、状态栏却在下一句 setTheme 后变深。
+  //    现在 `isDark()` 只答系统（见 MainActivity.systemDark），问什么都一样，
+  //    顺序不再要紧。**别把它改回读 themeMode。**
   if (window.AndroidTheme && typeof window.AndroidTheme.setTheme === 'function') {
     window.AndroidTheme.setTheme(selected);
   }
@@ -12164,9 +12176,9 @@ function renderUpdSettingsState() {
  *
  * 出现之后两种形态：
  *   · 正式版包：两档按钮，用户可以自己切到测试版（自愿当试验用户）。
- *   · 测试版包：只有一行说明，**不给开关**。它自己的 code 排在正式版号段里
- *     （见文件头），切回正式通道就会被判成「有新版本」，一路把人从测试版
- *     拽回正式版 —— 而这个包本来就是为了试新东西装的。
+ *   · 测试版包：只有一行说明，**不给开关**。它读得到正式清单（会正常升级到
+ *     下一版正式版），但这个开关留着是假的 —— 手上这个包的 code 已经排在
+ *     测试段里，就算让他切，正式清单里的同版正式版也会被判成「有新版本」。
  *
  * 暗门参数：一秒内连点五次标题。存时间戳而不是计数器，
  * 断一下就整体作废（理由见 openUpdSettingsSheet）。
@@ -12183,9 +12195,11 @@ function updChannelHtml(ch) {
   if (!updChannelVisible()) return '';
   const head = '<div class="upd-setting-label">更新通道</div>';
   if (APP_IS_BETA) {
+    // 不给开关，但要把「它会顺带检查正式版」说出来 —— 用户手上这个是测试包，
+    // 却在某个普通的日子收到 0.2.3 正式版，不说清楚会以为是发错了。
     return head + '<div class="upd-channel-note">测试版' +
       (APP_BETA_SEQ > 0 ? ' v' + APP_BETA_SEQ : '') +
-      ' · 固定走测试通道</div>';
+      ' · 正式版和测试版都会检查</div>';
   }
   const rows = [['stable', '正式版'], ['beta', '测试版']];
   return head +
@@ -12731,7 +12745,8 @@ const UPD_BETA = [
  *
  *  两个来源，优先级从高到低：
  *    ① `APP_CHANNEL === 'beta'` 的包 —— 强制走测试通道，界面上没有开关。
- *       理由在常量那段：它的 code 排在正式版号段里，退回正式清单等于版本倒退。
+ *       它的 code 排在正式版号段下面那一格，所以「切回正式」对它是伪需求；
+ *       但它**同时读正式清单**，因此最新版正式版照样能升上去。
  *    ② 用户在「检查更新」里选的那个（`CFG.updChannel`，默认 stable）。
  *       正式版包也可以自愿打开 —— 那是他自己要试新东西，不是被偷偷塞的。
  */
@@ -12740,18 +12755,27 @@ function updChannel() {
   return CFG.updChannel === 'beta' ? 'beta' : 'stable';
 }
 
-/** 这一通道要读的清单地址，**主源在前**。
+/** 这一通道要读的**几份**清单，每份是一组镜像（第一条是主源）。
  *
- *  测试通道 = 测试清单在前 + 正式清单垫后。垫后的理由：
- *    · 没发过测试版时（`/beta/version.json` 404），检查更新还能正常工作；
- *    · 那一轮测试结束、正式版发出来之后，正在跑测试版的用户会被正式版
- *      「接回来」—— 正式版 code 是整十，比它的所有测试版都大，所以提示真实有效。
- *      没人接的话，这些人就永久停在测试版上了。
+ *  正式通道 = 只读正式那份。反过来绝对不行：正式通道绝不能读测试清单，
+ *  那是把试验品推给所有人。
  *
- *  🔴 反过来不行：正式通道绝不能读测试清单。那是把试验品推给所有人。
+ *  测试通道 = 正式那份 + 测试那份，**两份都真的读**（2026-11-30 改）。
+ *
+ *  🔴 以前这里返回的是 `UPD_BETA.concat(UPD_STABLE)` 一个拍平的表，看着像
+ *     「两份都读」，实际是**备胎链**：fetchManifest 只要拿到 src[0]
+ *     （beta/version.json）就 return 了，正式那份永远不会发出请求。
+ *     后果是装了测试版的人只能收到下一个测试版 —— 0.2.3 正式版发出来
+ *     他读到的是旧的 0.2.2 vN 清单，2033 > 2033 不成立，界面显示「已是最新」，
+ *     而 0.2.3 是 2050，比他手上这个 2031（0.2.2 v1）大得多。
+ *     也就是说「测试版会被正式版接回来」这句注释当时是假的。
+ *     现在两份并列抓，谁的 code 大用谁的（见 fetchManifest）。
+ *
+ *  🔴 代价是测试通道每次检查打两轮请求。这是他自己要试新东西该付的，
+ *     而且两条腿同时跑，总等待是「最慢那条」不是「两条相加」。
  */
-function updSrc() {
-  return updChannel() === 'beta' ? UPD_BETA.concat(UPD_STABLE) : UPD_STABLE;
+function updTracks() {
+  return updChannel() === 'beta' ? [UPD_BETA, UPD_STABLE] : [UPD_STABLE];
 }
 
 /* 测试版那一层的口令（2026-11-10）。
@@ -12933,17 +12957,11 @@ async function fetchOne(base, ms) {
  *  🔴 主源成功就**优先用主源**：备源里那份可能是旧域名上的旧清单
  *     （dpdns 只有兜底时才更新），拿错会被判成「有新版本」或「已是最新」。
  */
-async function fetchManifest() {
-  // 现取而不是模块加载时算一次：用户可能刚在设置里把通道切成测试版，
-  // 而那次切换之后紧接着点的「立即检查」必须读新通道 —— 缓存一份地址表
-  // 就会出现「切了通道、点检查、结果还是正式版」这种没法解释的现象。
-  const src = updSrc();
-  // 清单数组被清空（本地构建、没配源）时不要往后走：
-  // 原来这里会 fetchOne(undefined) 抛 TypeError，被 checkUpdate 兜成
-  // 「更新服务暂时不可用」—— 一句话既不说是什么问题，也没法排查。
-  if (!src.length) return { ok: false, error: '这个版本没有配置更新源' };
-  const rest = src.slice(1);
-  if (!rest.length) return fetchOne(src[0], UPD_MAIN_MS);
+/** 抓**一组**镜像（一条线路里挑出一份可用的清单）。失败也返回 `{ok:false}`，不抛。 */
+async function fetchTrack(list) {
+  if (!list || !list.length) return null;
+  const rest = list.slice(1);
+  if (!rest.length) return fetchOne(list[0], UPD_MAIN_MS);
   // 主源成功就把备源按住不发 —— 备源里那两个国内基本连不上，
   // 每次开 App 都白打两条请求，除了耗用户的流量没有任何意义。
   let stop = false;
@@ -12952,10 +12970,43 @@ async function fetchManifest() {
     if (stop) return [];
     return Promise.all(rest.map((b) => fetchOne(b, UPD_ALT_MS)));
   })();
-  const f = await fetchOne(src[0], UPD_MAIN_MS);
+  const f = await fetchOne(list[0], UPD_MAIN_MS);
   if (f.ok) { stop = true; alts.catch(() => {}); return f; }
   const rs = await alts;
   return rs.filter((x) => x && x.ok)[0] || f;
+}
+
+async function fetchManifest() {
+  // 现取而不是模块加载时算一次：用户可能刚在设置里把通道切成测试版，
+  // 而那次切换之后紧接着点的「立即检查」必须读新通道 —— 缓存一份地址表
+  // 就会出现「切了通道、点检查、结果还是正式版」这种没法解释的现象。
+  const tracks = updTracks();
+  if (!tracks.length) return { ok: false, error: '这个版本没有配置更新源' };
+  // 只有一份（正式通道）：原样走，不给自己加成本。
+  if (tracks.length === 1) return fetchTrack(tracks[0]);
+
+  /* 两份并列（测试通道）：同时抓，**谁的 code 大用谁的**。
+   *
+   *  🔴 这是「测试版能不能被正式版接回去」的全部实现。只取第一份的话，
+   *     装了 0.2.2 v1（2031）的人在 0.2.3 正式版（2050）发出来之后，
+   *     还会一直读到旧的 beta 清单，界面上写着「已是最新」。
+   *  🔴 取 max 而不是「优先测试版」：同版本的正式版（2040）也确实比它的
+   *     测试版（2031~2039）新，装了测试版的人该被升级上去。
+   *  🔴 一份挂了不影响另一份：Beta 目录被删掉时这里会自然落到正式清单，
+   *     那正是「这一轮测试结束」的样子。
+   */
+  const rs = await Promise.all(tracks.map((t) => fetchTrack(t).catch(() => null)));
+  const oks = rs.filter((x) => x && x.ok);
+  if (!oks.length) {
+    // 全挂了：交回第一条的错误原话（和以前只有一条源时的措辞完全一致）。
+    return rs.find((x) => x && x.error) || { ok: false, error: '更新服务暂时不可用' };
+  }
+  let best = oks[0];
+  for (let i = 1; i < oks.length; i += 1) {
+    // code 是整数，两个通道之间唯一可比的量。缺 code 的那份不参与比较。
+    if ((oks[i].info.code || 0) > (best.info.code || 0)) best = oks[i];
+  }
+  return best;
 }
 
 /** 手上的版本比清单新吗。code 是整数，优先信它；老格式退回比版本号字符串。 */

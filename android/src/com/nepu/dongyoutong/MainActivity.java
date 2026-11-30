@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
      * build_apk.py 校验 DongYouTong/ 版本标识与网页版本一致。
      *    改版本号时这里必须同步更新。
      */
-    public static final String UA_TAG = " DongYouTong/0.2.2-beta1";
+    public static final String UA_TAG = " DongYouTong/0.2.2-beta2";
 
     private WebView web;
     private ThemeBridge themeBridge;
@@ -382,11 +382,35 @@ public class MainActivity extends Activity {
     private static final String SYS_BAR_BOTTOM_DARK = "#101010";
     private String themeMode = "system";
 
+    /** **系统**此刻是不是深色。和用户选了哪个主题无关。
+     *
+     *  🔴 为什么要单独拆出来（2026-11-30 用户第二次报「跟随系统」）：
+     *     用户原话：「我系统为深色，但是我先点击浅色再换到跟随系统时，颜色还是
+     *     浅色，只是顶部状态栏和底部手势滑条的颜色变成了深色」。
+     *
+     *     时序是这样的：
+     *       ① 点「浅色」→ setTheme('light') → themeMode = 'light'；
+     *       ② 点「跟随系统」→ 网页 applyTheme('system') **先**问 `isDark()` 算
+     *          深浅，**然后**才 setTheme('system')。问的那一瞬间 themeMode 还是
+     *          'light'，而当时的 isDark() 走 isDarkTheme() —— 它见 themeMode 是
+     *          light 就直接答"浅"，压根没去看系统。于是网页落成浅色；
+     *       ③ 紧接着 setTheme('system') 把 themeMode 改成 system，
+     *          applySystemBars() 这才真去读 uiMode（深色）→ 状态栏变深。
+     *     结果就是「页面浅、状态栏深」—— 两半各按各的理解画。
+     *
+     *     修法：`isDark()` 问的是**系统**，就只答系统。用户在 light/dark 模式下
+     *     我们不去问它（那两个模式网页侧自己就定了），所以它不需要、也不该
+     *     掺进用户的临时选择。
+     */
+    private boolean systemDark() {
+        return (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+
     private boolean isDarkTheme() {
         if ("dark".equals(themeMode)) return true;
         if ("light".equals(themeMode)) return false;
-        return (getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        return systemDark();
     }
 
     private void applySystemBars() {
@@ -434,15 +458,19 @@ public class MainActivity extends Activity {
          *     `windowLightStatusBar=true` —— 于是 App 的 uiMode **恒为 Light**，
          *     不管系统设置里是不是深色，媒体查询都答"light"。
          *     网页侧再怎么改 mediaText 都没用：它问的那个问题本身就答错了。
-         *     ⇒ 这里把原生真正看到的那份答案交出去（isDarkTheme 会读系统的
-         *       `UI_MODE_NIGHT_MASK`，见上面），网页侧据此显式落 dark / light，
-         *       不再依赖媒体查询。
+         *     ⇒ 这里把原生真正看到的那份答案交出去（`systemDark()` 只读系统的
+         *       `UI_MODE_NIGHT_MASK`，**不看** themeMode），网页侧据此显式落
+         *       dark / light，不再依赖媒体查询。
+         *  🔴 只答系统、不答主题（2026-11-30 第二次修，理由见 `systemDark`）。
+         *     以前这里走的是 `isDarkTheme()`，它在 themeMode 为 light/dark 时
+         *     直接返回那个值 —— 于是「浅色 → 跟随系统」那一下，网页问到的还是
+         *     上一次的 light，页面落成浅色，而紧接着的状态栏已经按系统变深。
          *  🔴 返回字符串不返回 boolean：网页要能分清"没这个接口"和"是浅色"
          *     （老 APK / 网页版），undefined 和 false 混在一起，调用方只能猜。
          */
         @android.webkit.JavascriptInterface
         public String isDark() {
-            try { return isDarkTheme() ? "1" : "0"; } catch (Throwable t) { return "0"; }
+            try { return systemDark() ? "1" : "0"; } catch (Throwable t) { return "0"; }
         }
     }
 
