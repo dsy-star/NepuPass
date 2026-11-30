@@ -43,9 +43,12 @@ public class MainActivity extends Activity {
      * build_apk.py 校验 DongYouTong/ 版本标识与网页版本一致。
      *    改版本号时这里必须同步更新。
      */
-    public static final String UA_TAG = " DongYouTong/0.2.2-beta2";
+    public static final String UA_TAG = " DongYouTong/0.2.2-beta3";
 
     private WebView web;
+    /** 后台登录（2026-11-30）。只在测试/关闭时需要整体收掉。 */
+    private NepuBridge nepuBridge;
+    private NepuLogin nepuLogin;
     private ThemeBridge themeBridge;
 
     /**
@@ -125,7 +128,15 @@ public class MainActivity extends Activity {
         themeBridge = new ThemeBridge();
         web.addJavascriptInterface(themeBridge, "AndroidTheme");
         web.addJavascriptInterface(new NativeBridge(web), "Android");
-        web.addJavascriptInterface(new NepuBridge(this, web), "AndroidNepu");
+        // 后台登录（2026-11-30）：教务登录不再先甩一个网页让用户手点。
+        // NepuBridge 只做数据同步（HttpURLConnection），登录得有个 WebView
+        // 才走得了统一认证那套（纯 HTTP 打 /lyuapServer/login 缺签名头，服务端
+        // 直接 500）。所以登录单独一个 NepuLogin，装进 NepuBridge 里转调 ——
+        // 网页那边仍然只认 window.AndroidNepu，不用再记一个对象名。
+        nepuBridge = new NepuBridge(this, web);
+        nepuLogin = new NepuLogin(this, web);
+        nepuBridge.attachLogin(nepuLogin);
+        web.addJavascriptInterface(nepuBridge, "AndroidNepu");
         // 提醒和小组件又一个对象（0.47.8）：它要拿 Activity 才能向系统要权限，
         // 而 NativeBridge 只持有一个 WebView。分开放也方便单独判它的方法名。
         web.addJavascriptInterface(new Reminder(this), "AndroidRemind");
@@ -507,6 +518,17 @@ public class MainActivity extends Activity {
         // 他下一次贴支付宝那一下就会被我们吞掉，而且他不知道为什么没反应。
         if (nfc != null) nfc.pause();
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        // 后台登录那个隐藏 WebView 挂在 content 上，不显式收掉会跟着
+        // Activity 一起泄漏（它自带 JS 上下文和网络栈）。
+        if (nepuLogin != null) {
+            nepuLogin.destroy();
+            nepuLogin = null;
+        }
+        super.onDestroy();
     }
 
     @Override

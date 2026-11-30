@@ -46,6 +46,64 @@ public final class NepuBridge {
         });
     }
 
+    // ===================== 后台登录（2026-11-30） =====================
+    //
+    // 这一组方法全部转给 NepuLogin，本体是盖在主界面上的一个隐藏 WebView。
+    // 为什么挂在 NepuBridge 上、而不是再注册一个 JS 对象：网页那边
+    // nepuBridgeCall() 是按 window.AndroidNepu[方法名] 找的，一个对象就够了，
+    // 不用为「登录」再抄一套 id + 回调的脚手架。
+    //
+    // 方法名带 Login 前缀，是为了和老的 sync/state 分开 —— 老 APK 上没有这些
+    // 方法，网页那边 typeof 一探就知道该退回「打开网页手动登录」。
+
+    private NepuLogin nepuLogin;
+
+    public void attachLogin(NepuLogin login) {
+        this.nepuLogin = login;
+    }
+
+    /** 开后台登录，取回验证码（base64 图片）。 */
+    @JavascriptInterface
+    public void loginStart(final int id) {
+        if (nepuLogin == null) { deliver(id, failure("login", "后台登录不可用，请改用手动网页登录")); return; }
+        nepuLogin.start(id);
+    }
+
+    /** 只换一张验证码，不动已填的内容。 */
+    @JavascriptInterface
+    public void loginCaptcha(final int id) {
+        if (nepuLogin == null) { deliver(id, failure("login", "后台登录不可用，请改用手动网页登录")); return; }
+        nepuLogin.captcha(id);
+    }
+
+    /** 用用户填的账号 / 密码 / 验证码提交。 */
+    @JavascriptInterface
+    public void loginSubmit(final int id, final String user, final String pass, final String code) {
+        if (nepuLogin == null) { deliver(id, failure("login", "后台登录不可用，请改用手动网页登录")); return; }
+        nepuLogin.submit(id, user, pass, code);
+    }
+
+    /** 出问题时的后路：跳出 App 去学校网页手动登录。 */
+    @JavascriptInterface
+    public void loginManual() {
+        if (nepuLogin != null) nepuLogin.manual();
+        else openLogin();
+    }
+
+    /** 关掉后台登录那个隐藏 WebView（页面不登了、或已经登完）。 */
+    @JavascriptInterface
+    public void loginClose() {
+        if (nepuLogin != null) nepuLogin.close();
+    }
+
+    /** 现在走到哪一步。关掉页面再回来时用它恢复界面。 */
+    @JavascriptInterface
+    public String loginStage() {
+        return nepuLogin == null
+                ? "{\"open\":false,\"stage\":\"none\"}"
+                : nepuLogin.stage();
+    }
+
     @JavascriptInterface
     public String state() {
         JSONObject out = new JSONObject();

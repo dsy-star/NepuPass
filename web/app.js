@@ -146,7 +146,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 2;
+const APP_BETA_SEQ = 3;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -2112,6 +2112,16 @@ function switchTab(name) {
   // 接水轮询只在「功能」页看得见的时候跑。换到别的 tab 就停 ——
   // 不停的话它会在后台每 10 秒打一次服务器，最长打 10 分钟。
   if (name !== 'campus') wtLiveStopPoll();
+  // 离开账号页就把后台登录那个隐藏 WebView 收掉：它自带一个 JS 上下文和
+  // 一条网络栈，留着只为「切回来时少等两秒」不值当。切回来再点登录会重开。
+  if (pgPrev === 'accounts' && name !== 'accounts' && nepuLoginOpen) {
+    nepuLoginOpen = false;
+    try {
+      if (window.AndroidNepu && typeof window.AndroidNepu.loginClose === 'function') {
+        window.AndroidNepu.loginClose();
+      }
+    } catch (e) { /* 老 APK 没有这个方法，忽略 */ }
+  }
   const hl = SUB_PARENT[name] || name;
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === hl));
   if (name === 'exams') {
@@ -2121,6 +2131,12 @@ function switchTab(name) {
   }
   if (name === 'me') renderMe();
   if (name === 'accounts') {
+    // 2026-11-30：这张卡默认不露 —— 用户要的是「先看见六行账号，
+    // 点哪一行的登录再展开哪一行的表」。每次进来都从收起态开始。
+    nepuCardOpen = false;
+    nepuLoginOpen = false;
+    paintNepuCard();
+    nepuLoginTip('');
     renderAccounts(); wtStateRefresh();
     // 趣智校园那一行（2026-11-30）。和 wtStateRefresh 同一个形状：
     // 先拿手里的画，再异步问一次。60 秒内不重复问，见 qzAccRefresh。
@@ -8495,7 +8511,7 @@ $('accList').addEventListener('click', (e) => {
     return;
   }
   if (who === 'school') {
-    (nepuSession ? doSync() : doNepuLogin());
+    accSchoolTap();
     return;
   }
   if (who === 'cx') {
@@ -11233,18 +11249,199 @@ async function doSync(goSchedule) {
   return doNepuSync(goSchedule);
 }
 
+/* ---------------------------------------------------------------- 教务登录
+ *
+ * 用户 2026-11-30：「开始不显示账号管理页的东油教务登录框，当点击上方东油教务
+ * 右侧的登录后，下方出现一个框并且后台打开 webvpn 并选中统一教务登录页面，
+ * 然后将验证码传输回页面，待用户输入完账号密码验证码之后，后台 webvpn 进行登录，
+ * 然后在登录后的页面内选中本科教务系统，在这个页面再次选中统一教务登录，这个会
+ * 读取上一次的登录态，所以只需要用户登录一次输入一次验证码即可登录，相当于从
+ * 后台走上前台。」
+ *
+ * 分工是这样的：
+ *   · 原生（NepuLogin.java）开一个看不见的 WebView，把「统一认证 → 本科教务系统
+ *     → 统一教务登录」整串跳转自己走完，只把验证码图片和每一步的结果递回来；
+ *   · 这里的四个输入框决定它填什么；
+ *   · **成败最后由一次真实的 sync 说了算** —— 能同步回课表才算登进去了。
+ *     不去猜 CAS 页面哪个 URL 算成功，学校前端改了也不会骗到我们。
+ *
+ * nepuCardOpen / nepuLoginOpen 两个开关放在这儿而不是查 DOM 的 hidden：
+ * 这一页会被 renderAccounts 反复重画，状态要有个单一来源。
+ */
+let nepuCardOpen = false;
+let nepuLoginOpen = false;
+
+/** 画这张卡的展开状态。别在别处直接改 hidden。 */
+function paintNepuCard() {
+  const card = $('nepuCard');
+  if (card) card.hidden = !nepuCardOpen;
+  const box = $('nepuLoginBox');
+  if (box) box.hidden = !nepuLoginOpen;
+}
+
+/** 登录表下面那行提示。空字符串 = 收起来。 */
+function nepuLoginTip(msg, bad) {
+  const el = $('nepuLoginTip');
+  if (!el) return;
+  if (!msg) { el.hidden = true; el.textContent = ''; el.classList.remove('bad'); return; }
+  el.hidden = false;
+  el.textContent = msg;
+  el.classList.toggle('bad', !!bad);
+}
+
+/** 露出这张卡（必要时把它滚进视野）。 */
+function nepuReveal(withForm) {
+  nepuCardOpen = true;
+  if (withForm) nepuLoginOpen = true;
+  paintNepuCard();
+  const card = $('nepuCard');
+  if (card && card.scrollIntoView) {
+    try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) { card.scrollIntoView(); }
+  }
+}
+
+/** 收起登录表，但留着卡（登录成功后就该看「同步学期 + 同步」）。 */
+function nepuHideForm() {
+  nepuLoginOpen = false;
+  paintNepuCard();
+  nepuLoginTip('');
+  const pass = $('nepuPass');
+  if (pass) pass.value = '';
+}
+
+/** 老 APK 上有没有这套后台登录（有 hasApp 那一代才可能有）。 */
+function nepuHasBackendLogin() {
+  const b = window.AndroidNepu;
+  return !!(b && typeof b.loginStart === 'function'
+    && typeof b.loginSubmit === 'function'
+    && typeof b.loginCaptcha === 'function');
+}
+
+/** 取一张新验证码。 */
+async function nepuNewCaptcha(firstTime) {
+  const img = $('nepuCapImg');
+  const code = $('nepuCode');
+  if (code) code.value = '';
+  try {
+    const r = await nepuBridgeCall('loginCaptcha');
+    if (r && r.already) {
+      // 页面已经进到教务系统了 —— 不用再输验证码，直接同步。
+      nepuHideForm();
+      await doNepuSync();
+      return;
+    }
+    const url = r && r.captcha;
+    if (!url) { nepuLoginTip('没读到验证码，点「换一张」再试', true); return; }
+    if (img) { img.classList.remove('bad'); img.src = url; }
+    nepuLoginTip(firstTime ? '' : '换了一张，重新看图输入');
+  } catch (e) {
+    if (img) img.classList.add('bad');
+    nepuLoginTip((e && e.message) || '验证码没取到', true);
+  }
+}
+
+/**
+ * 点上面那行右侧的「登录」。
+ *
+ * 顺序：先让框出现（用户点了就得有反应，不能等网络），再开后台登录。
+ * 后台那一步要 loadUrl + 等 React 画出验证码，两三秒是常态。
+ */
 async function doNepuLogin() {
   const status = $('nepuStatus');
-  status.textContent = '正在打开学校登录…';
+  nepuReveal(true);
+  nepuLoginTip('');
+  if (status) status.textContent = '正在打开学校统一认证登录页…';
+
+  // 老 APK：没有后台登录这套，还是老路（直接甩网页出去）。
+  if (!nepuHasBackendLogin()) {
+    nepuLoginOpen = false;
+    paintNepuCard();
+    try {
+      if (!window.AndroidNepu || typeof window.AndroidNepu.openLogin !== 'function') {
+        throw new Error('请在东油通 App 内打开教务登录');
+      }
+      window.AndroidNepu.openLogin();
+      nepuSession = false;
+      if (status) status.textContent = '已打开学校登录页；完成登录后，返回此页同步以验证会话';
+      renderAccounts();
+    } catch (e) {
+      if (status) status.textContent = (e && e.message) || '登录未完成';
+    }
+    return;
+  }
+
   try {
-    if (!window.AndroidNepu || typeof window.AndroidNepu.openLogin !== 'function') throw new Error('请在东油通 App 内打开教务登录');
-    window.AndroidNepu.openLogin();
+    const r = await nepuBridgeCall('loginStart');
+    // 上次的登录态还在：后台直接进了教务系统，没有验证码可给。
+    // 这不是失败 —— 立刻去同步验证，登不进去的话 sync 自己会报。
+    if (r && r.already) {
+      if (status) status.textContent = '本机还有上次的登录态，正在验证…';
+      nepuHideForm();
+      await doNepuSync();
+      return;
+    }
+    const url = r && r.captcha;
+    const img = $('nepuCapImg');
+    if (url && img) { img.classList.remove('bad'); img.src = url; }
+    if (status) status.textContent = '';
+    nepuLoginTip(url ? '输一次就行：登录后会自动进本科教务系统' : '验证码没读到，点「换一张」再试', !url);
     nepuSession = false;
-    status.textContent = '已打开学校登录页；完成登录后，返回此页同步以验证会话';
     renderAccounts();
   } catch (e) {
-    status.textContent = e.message || '登录未完成';
+    nepuLoginTip((e && e.message) || '后台登录没能打开，试试「打开网页手动登录」', true);
+    if (status) status.textContent = '';
   }
+}
+
+/** 提交。三样都填了才发，发完等原生回报，成不成最后还得看 sync。 */
+async function nepuDoSubmit() {
+  const btn = $('nepuDoLogin');
+  const status = $('nepuStatus');
+  const user = ($('nepuUser') && $('nepuUser').value || '').trim();
+  const pass = ($('nepuPass') && $('nepuPass').value) || '';
+  const code = ($('nepuCode') && $('nepuCode').value || '').trim();
+  if (!user) { nepuLoginTip('请填统一认证账号', true); return; }
+  if (!pass) { nepuLoginTip('请填密码', true); return; }
+  if (!code) { nepuLoginTip('请填验证码', true); return; }
+
+  if (btn) { btn.disabled = true; btn.textContent = '登录中…'; }
+  nepuLoginTip('正在登录，这一步要跳三次页面，稍等…');
+  if (status) status.textContent = '';
+  try {
+    await nepuBridgeCall('loginSubmit', user, pass, code);
+    // 原生说「跳过去了」不算数 —— 能同步回来才算真登进去。
+    nepuLoginTip('登录成功，正在验证并同步…');
+    nepuHideForm();
+    await doNepuSync();
+  } catch (e) {
+    nepuLoginTip((e && e.message) || '没登进去，检查一下账号密码和验证码', true);
+    // 验证码是一次性的，不管哪种失败都换一张
+    nepuNewCaptcha(false);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '登录'; }
+    renderAccounts();
+  }
+}
+
+/** 用户说的「有问题时再打开进行手动登录」。 */
+function nepuManualLogin() {
+  try {
+    if (window.AndroidNepu && typeof window.AndroidNepu.loginManual === 'function') {
+      window.AndroidNepu.loginManual();
+    } else if (window.AndroidNepu && typeof window.AndroidNepu.openLogin === 'function') {
+      window.AndroidNepu.openLogin();
+    } else {
+      toast('请在东油通 App 内打开');
+    }
+  } catch (e) {
+    toast('打不开网页登录：' + ((e && e.message) || e));
+  }
+}
+
+/** 账号管理页上「东油教务」那行被点了：没登就展开登录，登了就同步。 */
+function accSchoolTap() {
+  if (nepuSession) { nepuReveal(false); doSync(); return; }
+  doNepuLogin();
 }
 
 async function doNepuSync(goSchedule) {
@@ -11312,7 +11509,27 @@ async function doNepuSync(goSchedule) {
 }
 
 $('nepuLogin').addEventListener('click', doNepuLogin);
-$('nepuSync').addEventListener('click', () => doNepuSync());
+$('nepuSync').addEventListener('click', () => {
+  nepuReveal(false);
+  doNepuSync();
+});
+// 2026-11-30 后台登录的四颗：提交、换一张（两处都能点）、手动网页登录
+$('nepuDoLogin').addEventListener('click', nepuDoSubmit);
+$('nepuCapNew').addEventListener('click', () => nepuNewCaptcha(false));
+$('nepuCapImg').addEventListener('click', () => nepuNewCaptcha(false));
+$('nepuCapImg').addEventListener('error', () => {
+  $('nepuCapImg').classList.add('bad');
+});
+$('nepuManual').addEventListener('click', nepuManualLogin);
+// 回车直接提交，省得在三行输入框之间找按钮
+['nepuUser', 'nepuPass', 'nepuCode'].forEach((id) => {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); nepuDoSubmit(); }
+  });
+});
+paintNepuCard();
 if (DATA && DATA.source === 'nepu') {
   nepuTerms = Array.isArray(DATA.nepuTerms) ? DATA.nepuTerms : [];
 }

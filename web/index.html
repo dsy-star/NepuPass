@@ -1437,9 +1437,52 @@
            留最短的一句，只回答「我的密码安不安全」。 -->
       <p class="acc-note">密码只存在这台手机里。</p>
       <div class="card acc-list" id="accList"></div>
-      <section class="card wtpad" aria-labelledby="nepuTitle">
+      <!-- ===== 东油教务（2026-11-30 重做）=====
+           用户 2026-11-30：「开始不显示账号管理页的东油教务登录框，当点击上方
+           东油教务右侧的登录后，下方出现一个框并且后台打开 webvpn 并选中统一
+           教务登录页面，然后将验证码传输回页面，待用户输入完账号密码验证码之后，
+           后台 webvpn 进行登录……只需要用户登录一次输入一次验证码即可登录，
+           相当于从后台走上前台。」
+
+           ⇒ 这张卡默认 hidden，由 app.js 的 paintNepuCard() 决定露不露：
+             · 点上面那行右侧的「登录」→ 露出登录表（账号 / 密码 / 验证码）
+             · 已登录时点「同步」    → 只露学期 + 同步按钮，不露登录表
+           账号密码只往原生走，这里既不落盘也不进 localStorage —— 和慧生活、
+           趣智那两张表一个规矩。 -->
+
+      <section class="card wtpad" id="nepuCard" aria-labelledby="nepuTitle" hidden>
         <h2 id="nepuTitle">东油教务</h2>
         <p class="sub" id="nepuStatus" role="status" aria-live="polite">尚未登录；同步时通过学校 WebVPN 登录。</p>
+
+        <div id="nepuLoginBox" hidden>
+          <label class="field" for="nepuUser">
+            <span>统一认证账号</span>
+            <input id="nepuUser" type="text" autocomplete="username"
+                   autocapitalize="off" autocorrect="off" spellcheck="false"
+                   placeholder="学号 / 工号">
+          </label>
+          <label class="field" for="nepuPass">
+            <span>密码</span>
+            <input id="nepuPass" type="password" autocomplete="current-password"
+                   placeholder="统一身份认证密码">
+          </label>
+          <label class="field" for="nepuCode">
+            <span>验证码</span>
+            <span class="wtcap">
+              <input id="nepuCode" type="text" inputmode="latin" autocomplete="off"
+                     maxlength="8" placeholder="看图输入">
+              <!-- 点图片换一张。图还没回来时这个 img 是空的，照样能点 -->
+              <img id="nepuCapImg" class="wtcap-img" alt="验证码，点击更换">
+            </span>
+          </label>
+          <button type="button" class="pwdlost" id="nepuCapNew">看不清？换一张</button>
+
+          <button class="btn primary block" id="nepuDoLogin" type="button">登录</button>
+          <!-- 用户说的「有问题时再打开进行手动登录」：跳出 App，去学校网页自己点 -->
+          <button type="button" class="pwdlost" id="nepuManual">登录不了？打开网页手动登录</button>
+          <p class="tip note" id="nepuLoginTip" hidden></p>
+        </div>
+
         <label class="field" for="nepuTerm">
           <span>同步学期</span>
           <select id="nepuTerm" aria-label="选择教务同步学期"><option value="">当前学期</option></select>
