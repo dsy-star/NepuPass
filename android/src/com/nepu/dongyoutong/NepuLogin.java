@@ -83,7 +83,9 @@ public final class NepuLogin {
      * antd 的 message。所以这个窗口到期时如果 URL 一点没动，基本就是没登进去。
      * 25 秒：学校的 CAS 有时候连着两跳，留够。
      */
-    private static final long SUBMIT_WINDOW_MS = 25000L;
+    private static final long SUBMIT_WINDOW_MS = 20000L;
+    /** 进了教务系统之后，等它自己完成免密登录的上限。 */
+    private static final long EDU_WAIT_MS = 20000L;
 
     /** CAS 入口。它 302 到 cas-443 那个 lyuapServer 登录页，也就是用户说的「统一教务登录页面」。 */
     private static final String CAS_ENTRY = "https://webvpn.nepu.edu.cn/users/auth/cas";
@@ -136,6 +138,12 @@ public final class NepuLogin {
      * onLanded 会一直点、一直跳，看起来像在自动刷新。
      */
     private boolean eduTapped = false;
+    /** 教务系统那两步点到第几下：0 没开始，1 已点标签页，2 已点按钮。 */
+    private int eduStep = 0;
+    /** 脉冲跑了几拍（每拍 900ms，最多 EDU_TICKS 拍）。 */
+    private int eduTicks = 0;
+    private static final int EDU_TICKS = 12;
+    private Runnable eduWindow;
 
     public NepuLogin(Activity activity, WebView localWeb) {
         this.activity = activity;
@@ -158,8 +166,10 @@ public final class NepuLogin {
                     openFlow();
                     captchaId = id;
                     stage = STAGE_NONE;
-                    // 每开一遍都从门户重新走，上一次点过「统一教务登录」不能带过来。
+                    // 每开一遍都从门户重新走，上一次点过「统一认证登录」不能带过来。
                     eduTapped = false;
+                    eduStep = 0;
+                    eduTicks = 0;
                     armTimeout();
                     web.loadUrl(CAS_ENTRY);
                 } catch (Throwable t) {
@@ -213,7 +223,25 @@ public final class NepuLogin {
                                 JSONObject.quote(user.trim()) + "," +
                                 JSONObject.quote(pass) + "," +
                                 JSONObject.quote(code.trim()) + ")",
-                        null);
+                        new android.webkit.ValueCallback<String>() {
+                            @Override public void onReceiveValue(String value) {
+                                // 以前这里传的是 null —— 返回值被丢掉，于是「页面上根本
+                                // 没找到输入框」也会被当成填好了，白白等满整个提交窗口，
+                                // 最后给用户一句「账号密码不对」。现在当场说清楚。
+                                String r = value == null ? "" : value.replace("\"", "").trim();
+                                if (!r.equals("noform") && !r.equals("nobtn")) {
+                                    probeCasError();
+                                    return;
+                                }
+                                int wait = submitId;
+                                submitId = 0;
+                                cancelSubmitWindow();
+                                if (wait == 0) return;
+                                reply(wait, fail(r.equals("noform")
+                                        ? "登录页上找不到账号/密码输入框，点下面用手动网页登录"
+                                        : "登录页上找不到登录按钮，点下面用手动网页登录"));
+                            }
+                        });
             }
         });
     }
@@ -364,6 +392,9 @@ public final class NepuLogin {
         submitId = 0;
         stage = STAGE_NONE;
         eduTapped = false;
+        eduStep = 0;
+        eduTicks = 0;
+        cancelEduWait();
         for (WebView p : popups) {
             try { p.stopLoading(); p.destroy(); } catch (Throwable ignored) { }
         }
@@ -431,14 +462,16 @@ public final class NepuLogin {
         }
         if (host.equals("jwgl.webvpn.nepu.edu.cn")) {
             stage = STAGE_EDU;
-            alreadyIn();
-            // 只在第一次进教务系统时点「统一教务登录」。
-            // 点完页面会再跳一次（仍是 jwgl 域），那一跳不该再点 —— 否则来回刷。
-            if (!eduTapped) {
-                eduTapped = true;
-                clickUnified();
+            // 🔴 这里以前是「一落到 jwgl 就 arrive()」，等于把教务首页（登录页）
+            //    当成了登录成功。前端收到 ok 马上去 sync，sync 一看到登录表单就抛
+            //    auth，于是又弹验证码 —— 循环就是这么来的。必须真的看到「注销」
+            //    才算成。
+            // 教务站内嵌 iframe 和 layui 二次导航都会再触发 onPageFinished，
+            // 没有这道守卫就会并出好几条脉冲链一起点，反而把刚登进去的会话点掉。
+            if (eduWindow == null) {
+                armEduWait();
+                eduPulse(0L);
             }
-            arrive();
             return;
         }
         if (host.equals("webvpn.nepu.edu.cn")) {
@@ -471,9 +504,12 @@ public final class NepuLogin {
                 return;
             }
             stage = STAGE_WEBVPN;
+            // 落到门户说明 CAS 那关过了，凭据是对的 —— 把提交窗口撤掉，
+            // 别再因为「门户页长得不像 cas」而判成密码错。
+            cancelSubmitWindow();
             alreadyIn();
             clickEduPortal();
-            arrive();
+            // 注意这里**不** arrive()：门户不等于教务，接着走 EDU 那一跳。
         }
     }
 
@@ -509,10 +545,69 @@ public final class NepuLogin {
         });
     }
 
-    /** 在教务系统里点「统一教务登录」（有的话）。没有就认为已经在里面了。 */
+    /**
+     * 在教务系统里把免密登录点下去。实测要两下：
+     *   ① 点「统一认证登录」标签页 —— 不跳转，只是把下面的按钮换出来；
+     *   ② 点「使用统一认证中心登录」—— 这一下才真的凭 cookie 进去。
+     * 脚本一次就把两件事都试了：有按钮点按钮，没按钮点标签页并返回 'ok:tab'，
+     * 我们收到 'ok:tab' 就隔 900ms 再来一次（那时按钮已经渲染出来了）。
+     */
     private void clickUnified() {
         if (web == null) return;
         web.evaluateJavascript("(function(){" + JS_UNIFIED + "})()", null);
+    }
+
+    /**
+     * 教务系统里的自动脉冲：每 900ms 看一眼「登进去了没」，
+     * 没登就点一下「统一认证登录」（第一次点标签页，第二次起点露出来的按钮）。
+     *
+     * 为什么不能只靠 onPageFinished：教务首页是服务端渲染 + layui，
+     * onPageFinished 到达时标签页经常还没画出来，一枪打空就再没人补枪了。
+     */
+    private void eduPulse(final long delay) {
+        main.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (web == null || stage != STAGE_EDU) return;
+                if (eduTicks >= EDU_TICKS) return;
+                eduTicks++;
+                web.evaluateJavascript("(function(){" + JS_EDU_LOGGED + "})()",
+                        new android.webkit.ValueCallback<String>() {
+                            @Override public void onReceiveValue(String value) {
+                                if (value != null && value.contains("1")) {
+                                    // 真进去了：把网关掉，别再多点一下把人踢出去。
+                                    cancelEduWait();
+                                    if (submitId != 0) arrive();
+                                    return;
+                                }
+                                clickUnified();
+                                eduPulse(900L);
+                            }
+                        });
+            }
+        }, delay);
+    }
+
+    /** 进了教务系统但一直没登进去时的兜底：20 秒后给个明确的失败。 */
+    private void armEduWait() {
+        if (eduWindow != null) main.removeCallbacks(eduWindow);
+        eduWindow = new Runnable() {
+            @Override public void run() {
+                eduWindow = null;
+                int id = submitId;
+                if (id == 0) return;
+                submitId = 0;
+                cancelSubmitWindow();
+                reply(id, fail("没进到教务系统，点下面「用手动网页登录」走一遍试试"));
+            }
+        };
+        main.postDelayed(eduWindow, EDU_WAIT_MS);
+    }
+
+    private void cancelEduWait() {
+        if (eduWindow != null) {
+            main.removeCallbacks(eduWindow);
+            eduWindow = null;
+        }
     }
 
     private void readCaptcha() {
@@ -576,6 +671,31 @@ public final class NepuLogin {
         }
     }
 
+    /**
+     * 提交后 2.2 秒瞄一眼 CAS 有没有弹红字。
+     *
+     * 凭据错的时候 CAS 不跳页，只在右上角弹一句 antd message。等满 20 秒
+     * 才告诉用户「不对」太难受了 —— 但也绝不能无条件读页面文本，因为登录
+     * 成功时页面已经换成 WebVPN 门户，读到的会是门户的说明文字。
+     * 所以：只在 stage 还是 CAS（=没跳走）时才读，且只认那几句错话。
+     */
+    private void probeCasError() {
+        main.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (web == null || stage != STAGE_CAS || submitId == 0) return;
+                web.evaluateJavascript("(function(){" + JS_ERR_STRICT + "})()",
+                        new android.webkit.ValueCallback<String>() {
+                            @Override public void onReceiveValue(String value) {
+                                if (stage != STAGE_CAS || submitId == 0) return;
+                                String why = value == null ? "" : value.replace("\"", "").trim();
+                                if (why.isEmpty()) return;
+                                finishWithFail(why);
+                            }
+                        });
+            }
+        }, 2200L);
+    }
+
     /** 提交之后等页面跳走；跳了就算这一步过了，没跳就判失败。 */
     private void armSubmitWindow() {
         cancelSubmitWindow();
@@ -597,6 +717,7 @@ public final class NepuLogin {
         if (id == 0) return;
         submitId = 0;
         cancelSubmitWindow();
+        cancelEduWait();
         JSONObject o = new JSONObject();
         try {
             o.put("ok", true);
@@ -609,6 +730,7 @@ public final class NepuLogin {
         int id = submitId;
         submitId = 0;
         cancelSubmitWindow();
+        cancelEduWait();
         if (id != 0) reply(id, fail(why));
     }
 
@@ -844,23 +966,65 @@ public final class NepuLogin {
             "return 'none';";
 
     /**
-     * 教务系统自己的「统一教务登录」。
+     * 教务系统此刻到底登进去了没有。
      *
-     * 用户描述的那个页面 —— 进了 jwgl 之后还要再点一次「统一教务登录」，
-     * 那一下会读上一跳留下的登录态，所以不用再输密码。这里只是替用户点一下。
-     * 找不到就当已经进去了（有的学期直接是课表页）。
+     * 2026-12-01 实测：jwgl 的首页是登录页，只有免密走完才跳到 /new/welcome.page，
+     * 页头上会出现「注销 / 退出登录」。用这个当判据，比看 URL 稳（换版也可能改路径）。
+     * 返回 '1' 表示已登录。
+     */
+    private static final String JS_EDU_LOGGED =
+            "var t=document.body?document.body.innerText:'';" +
+            "if(t.indexOf('注销')>=0||t.indexOf('退出登录')>=0)return '1';" +
+            "if((location.href||'').indexOf('/new/welcome.page')>=0)return '1';" +
+            "return '0';";
+
+    /**
+     * 教务系统自己的免密登录，**两段式**。
+     *
+     * 2026-12-01 实测的真实结构（`https://jwgl.webvpn.nepu.edu.cn/`）：
+     *   A|密码登录        cls=tab login-switch-item tab-selected
+     *   A|统一认证登录    cls=tab login-switch-item     ← 点它只是切标签页
+     *   BUTTON|立即登录   cls=layui-btn
+     * 切完标签页，页面里才多出 `BUTTON|使用统一认证中心登录` —— 点那个才真跳。
+     *
+     * ⚠️ 老代码只匹配「统一教务登录/统一身份认证/统一登录」，而页面原文是
+     *    「统一认证登录」（“统一认证登录”.indexOf(“统一身份认证”) 是 -1），
+     *    所以永远点不到，教务永远进不去 —— 这就是登录死循环的根子。
+     *    用户当时口述成「统一教务登录」，记的是意思，不是原字。
      */
     private static final String JS_UNIFIED =
-            "var all=[].slice.call(document.querySelectorAll('a,button,[onclick],div'));" +
+            "var all=[].slice.call(document.querySelectorAll('a,button,[onclick]'));" +
+            "var tab=null,btn=null;" +
             "for(var i=0;i<all.length;i++){" +
             "  var el=all[i];" +
             "  var tx=(el.textContent||'').trim();" +
             "  if(tx.length>40)continue;" +
-            "  if(tx.indexOf('统一教务登录')>=0||tx.indexOf('统一身份认证')>=0||tx.indexOf('统一登录')>=0){" +
-            "    el.click();return 'ok';" +
-            "  }" +
+            "  if(!btn&&tx.indexOf('统一认证中心登录')>=0)btn=el;" +
+            // 标签页用「包含」而不是「相等」：学校前端随时可能加角标、
+            // 包一层 span 或者多出换行；tm 已经 trim 过，误判面很小。
+            // 而「使用统一认证中心登录」不含「统一认证登录」这个连续子串
+            // （认证后面接的是「中心」），所以不会和上面的按钮撞。
+            "  if(!tab&&(tx.indexOf('统一认证登录')>=0||tx.indexOf('统一身份认证登录')>=0" +
+            "||tx.indexOf('统一教务登录')>=0||tx.indexOf('统一身份认证')>=0" +
+            "||tx.indexOf('统一登录')>=0))tab=el;" +
             "}" +
+            "if(btn){btn.click();return 'ok:btn';}" +
+            "if(tab){tab.click();return 'ok:tab';}" +
             "return 'none';";
+
+    /**
+     * 只认 CAS 那几句错话，别的一律当没有。
+     *
+     * 和 JS_ERROR 的区别：那个是「页面说什么都往回带」，适合已经确定失败的
+     * 时候用；这个是「没确定失败时探一探」，必须宁可不说话也别误报。
+     */
+    private static final String JS_ERR_STRICT =
+            "var t=document.body?document.body.innerText:'';" +
+            "var m=t.match(/(验证码[^\\n]{0,20}|密码[^\\n]{0,20}(错误|不正确)|账号[^\\n]{0,20}(错误|不存在|锁定)|用户[^\\n]{0,20}(错误|不存在|锁定)|登录失败[^\\n]{0,20})/);" +
+            "if(!m)return '';" +
+            "var s=m[1].trim();" +
+            "if(s.length>40)s=s.slice(0,40);" +
+            "return s.indexOf('请输入')===0?'':s;";
 
     /** 读页面上的错误提示（antd message 或红色小字），用来给用户一句人话。 */
     private static final String JS_ERROR =

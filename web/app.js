@@ -146,7 +146,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 3;
+const APP_BETA_SEQ = 4;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -11384,7 +11384,11 @@ async function doNepuLogin() {
     const img = $('nepuCapImg');
     if (url && img) { img.classList.remove('bad'); img.src = url; }
     if (status) status.textContent = '';
-    nepuLoginTip(url ? '输一次就行：登录后会自动进本科教务系统' : '验证码没读到，点「换一张」再试', !url);
+    // 验证码是算术题（「6 + 4 =」填 10），提示里说清楚，
+    // 不然第一次用的人会以为要认字。
+    nepuLoginTip(url
+      ? '验证码是算术题，填结果就行（如「6 + 4 =」填 10）。只输这一次，之后自动进教务系统'
+      : '验证码没读到，点「换一张」再试', !url);
     nepuSession = false;
     renderAccounts();
   } catch (e) {
@@ -11405,18 +11409,23 @@ async function nepuDoSubmit() {
   if (!code) { nepuLoginTip('请填验证码', true); return; }
 
   if (btn) { btn.disabled = true; btn.textContent = '登录中…'; }
-  nepuLoginTip('正在登录，这一步要跳三次页面，稍等…');
+  nepuLoginTip('正在登录。后端要连着跳三跳：统一认证 → WebVPN → 本科教务系统，最后这一步稍慢，别关页面…');
   if (status) status.textContent = '';
   try {
     await nepuBridgeCall('loginSubmit', user, pass, code);
-    // 原生说「跳过去了」不算数 —— 能同步回来才算真登进去。
-    nepuLoginTip('登录成功，正在验证并同步…');
+    // 原生说「进了教务系统」已经带着「页面上真有『注销』」这个硬判据了，
+    // 但最后还是让一次真实的 sync 说了算。
+    nepuLoginTip('教务系统已进，正在同步课表验证…');
     nepuHideForm();
     await doNepuSync();
   } catch (e) {
-    nepuLoginTip((e && e.message) || '没登进去，检查一下账号密码和验证码', true);
-    // 验证码是一次性的，不管哪种失败都换一张
-    nepuNewCaptcha(false);
+    const why = (e && e.message) || '没登进去，检查一下账号密码和验证码';
+    nepuLoginTip(why, true);
+    // 只有「账号密码验证码不对」才值得换一张图。
+    // 页面结构变了（找不到输入框/按钮、没进到教务）这类错误换图毫无意义，
+    // 反而让用户以为自己输错了 —— 那种情况该保留输入，引导走手动登录。
+    const pageBroken = /找不到|没进到|页面结构|手动网页登录/.test(why);
+    if (!pageBroken) nepuNewCaptcha(false);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '登录'; }
     renderAccounts();
