@@ -84,6 +84,12 @@
         <!-- 学习通（2026-11-30）。「打开学习通」要拉起 App、没装才开网页，
              所以必须能看见它。⚠️ 与 NativeBridge.ALLOWED_APPS 同步改。 -->
         <package android:name="com.chaoxing.mobile" />
+        <!-- 2026-12-02：胖乖生活下单要跳支付宝。Android 11（API 30）起有
+             **包可见性**：不在 <queries> 里声明的包，queryIntentActivities
+             一律返回空、startActivity 抛 ActivityNotFoundException ——
+             表现就是「装了支付宝也跳不动，只报一句打不开」。
+             ⚠️ 与 NativeBridge.openUrl 的 scheme 白名单同步改。 -->
+        <package android:name="com.eg.android.AlipayGphone" />
 
         <!-- 🔴 0.52.0：跳「自启动 / 省电策略」那一页要用的厂商包。
              Android 11（API 30）起有**包可见性**：不在 <queries> 里声明，

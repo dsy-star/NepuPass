@@ -7147,6 +7147,35 @@
     return '';
   }
 
+  /** 把支付宝的 app-pay 订单串交给支付宝 App —— **不用引支付宝 SDK**。
+   *
+   *  官方 Android 客户端是 `PayTask.payV2(prepayParam)`；pangguai-ios 不引 SDK，
+   *  走的是这条 scheme（`PGProtocol.swift:241` 原文）：
+   *      alipays://platformapi/startapp?appId=20000125&orderSuffix=<整串 urlencode>
+   *  `appId=20000125` 是支付宝「手机网站支付」的 startapp 容器，`orderSuffix`
+   *  就是那串 `app_id=...&method=alipay.trade.app.pay&...&sign=...`，
+   *  **整串只编码一次**（编码两遍支付宝解不开）。
+   *
+   *  返回 '' = 这串里没有可用的东西，别跳一个空 scheme 出去。
+   */
+  function washAlipayUrl(param) {
+    var raw = String(param || '').trim();
+    if (!raw) return '';
+    // 服务端偶尔把订单串再包一层 JSON。真·订单串是 k=v&k=v，本身不含花括号。
+    if (raw.charAt(0) === '{' || raw.charAt(0) === '[') {
+      try {
+        var j = JSON.parse(raw);
+        var keys = ['prepayParam', 'payParams', 'orderStr', 'signStr'];
+        for (var i = 0; i < keys.length; i++) {
+          var v = j && j[keys[i]];
+          if (typeof v === 'string' && v && v.charAt(0) !== '{') { raw = v.trim(); break; }
+        }
+      } catch (e) { /* 不是 JSON 就照原串走 */ }
+    }
+    if (!raw || raw.indexOf('=') < 0) return '';
+    return 'alipays://platformapi/startapp?appId=20000125&orderSuffix=' + encodeURIComponent(raw);
+  }
+
   var WashApi = {
     /** 这个壳能不能用（网页版、老 APK 都没有 req2 / saveWash）。 */
     available: function () {
@@ -7257,6 +7286,17 @@
         orgName: String(o.orgName || ''),
         brandName: String(o.brandName || ''),
         serviceTelephone: String(o.serviceTelephone || ''),
+        // 🔴 下单要用的三样（2026-12-02 接支付宝跳转）。
+        //    `orgId` 进 trade/create 的 promotions；
+        //    `payTypes` 是这台机器**开了哪些支付渠道**的数字数组 —— 里面有
+        //    13 或 15 才谈得上跳支付宝。没开就别先下单：留下一笔「未支付订单」
+        //    比不下单更糟，它在官方 App 里会一直挂着。
+        //    `categoryCode` 顺手留着，渠道类接口都认它。
+        orgId: intOrNull(o.orgId),
+        categoryCode: String(o.categoryCode || ''),
+        payTypes: Array.isArray(o.payTypes)
+          ? o.payTypes.map(intOrNull).filter(function (x) { return x != null; })
+          : [],
         // 🔴 这里**没有** workStatus。`goods/normal/details` 的返回里根本没这个
         //    字段（见 wash 的 GoodsDetailsResponse.kt），它是 `goods/latestUsed`
         //    才有的。照着「详情页能不能洗」去判会永远读到 null —— 与其编一个
@@ -7264,7 +7304,7 @@
       };
     },
 
-    /** 套餐与价格。**只展示，不下单**（下单要支付宝 SDK，本项目没有）。 */
+    /** 套餐与价格。2026-12-02 起点一行就是选它去付（跳支付宝，不引 SDK）。 */
     skus: async function (goodsId) {
       var st = washLoad();
       if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
@@ -7312,6 +7352,98 @@
         });
       }
       return { total: intOrNull(o.total) || out.length, page: pg, items: out };
+    },
+
+    /** 下单。`promotions` / `items` 两个字段是 **JSON 字符串**（不是对象）——
+     *  这是服务端契约，照 wash 的 `ApiService.kt` 与 pangguai-ios 的
+     *  `PGClient.createTrade` 逐字抄的，别自作主张改成嵌套。
+     *
+     *  返回的 `orderId` 就是后面 prePay 要的 `orderNo`
+     *  （`CreateTradeResponse.kt`: `tradeType / tradeNo / orderId`，
+     *   wash 的 pay() 用的是 `it.orderId`）。
+     */
+    trade: async function (orgId, goodsId, skuId) {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var oid = intOrNull(orgId), gid = intOrNull(goodsId), sid = intOrNull(skuId);
+      if (!gid || !sid) throw washErr('机器或套餐编号不对', 'input');
+      if (!oid) throw washErr('这台机器没给商家编号，下不了单', 'biz');
+      var promotions = JSON.stringify([{
+        assetId: '0', oldPromotionId: '3482', orgId: String(oid),
+        promotionId: '0', promotionType: '4',
+      }]);
+      var items = JSON.stringify([{
+        amount: '1', goodsId: String(gid), num: '1', skuId: String(sid), soldType: '1',
+      }]);
+      var d = await washReq('trade/create',
+                            { promotions: promotions, items: items }, st.token);
+      var o = (d && typeof d === 'object') ? d : {};
+      var no = String(o.orderId || o.tradeNo || '');
+      if (!no) throw washErr('下单没回订单号', 'data');
+      return { orderNo: no, tradeNo: String(o.tradeNo || ''), tradeType: intOrNull(o.tradeType) };
+    },
+
+    /** 取支付宝支付串（`payType=13`；15 在 iOS 那边也当支付宝）。
+     *
+     *  🔴 渠道没开通时服务端回 **code=0 + 空 prepayParam + payTypeList**，
+     *     这不是错误码。照「成功」走下去就会跳一个空串出去，而订单**已经建好了**。
+     *     所以空 prepayParam 单独判成一种错（kind 'paytype'），界面要能说
+     *     「订单建了但这台机器没开支付宝，去官方 App 或支付宝扫码付」。
+     */
+    prepay: async function (orderNo) {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var no = String(orderNo || '');
+      if (!no) throw washErr('没有订单号', 'input');
+      var d = await washReq('pay/unify/prePay', { orderNo: no, payType: 13 }, st.token);
+      var o = (d && typeof d === 'object') ? d : {};
+      var param = String(o.prepayParam || '');
+      var list = Array.isArray(o.payTypeList)
+        ? o.payTypeList.map(intOrNull).filter(function (x) { return x != null; })
+        : [];
+      if (!param) throw washErr('这台机器没开支付宝渠道', 'paytype', 13);
+      return {
+        orderNo: no, param: param, exist: !!o.exist,
+        gateway: String(o.gateway || ''), payTypeList: list,
+      };
+    },
+
+    /** 店铺余额 —— 官方 App「我的」页里那一格叫**小票**（2026-12-01 用户截图确认）。
+     *
+     *  🔴 它和 `info()` 读的 `balance` **不是同一笔钱**：
+     *     `balance` = 账号余额（通用，官方渠道充，全站能花）；
+     *     `remainCoin` = 店铺/受限余额（在这家店的机器上直接抵扣，退不出来）。
+     *     官方两款客户端都这么分：wash 只做了账号余额，pangguai-ios 的
+     *     RechargeView 把两者并排写成「账号余额 / 店铺余额」。
+     *
+     *  返回 `total` 为 null 表示**一条都没解析出来**（不是 0 元）。
+     */
+    shopBalances: async function () {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var d = await washReq('user/astrict/list', {}, st.token);
+      var arr = Array.isArray(d) ? d : [];
+      var out = [];
+      var total = 0;
+      var any = false;
+      for (var i = 0; i < arr.length; i++) {
+        var x = arr[i] || {};
+        var coin = String(x.remainCoin == null ? '' : x.remainCoin);
+        var n = wNum(coin.replace(/,/g, ''));
+        if (n != null) { total += n; any = true; }
+        out.push({
+          shop: String(x.shopNames || ''),
+          machine: String(x.machineTypeNames || ''),
+          coin: coin,
+          money: n,
+        });
+      }
+      // 🔴 三态要分清，否则界面只能说「没读到」：
+      //    数组为空      → 小票余额就是 0（这人没充过），total 给 0；
+      //    有记录都能解析 → 合计；
+      //    有记录但一条都没解析出数字 → null（真·没读到，不能冒充 0）。
+      var tot = arr.length === 0 ? 0 : (any ? total : null);
+      return { items: out, total: tot };
     },
   };
 
@@ -7570,6 +7702,19 @@
         if (path === '/api/wash/orders') {
           var wo = await WashApi.orders(body.page);
           return { ok: true, total: wo.total, page: wo.page, items: wo.items };
+        }
+        if (path === '/api/wash/trade') {
+          var wtd = await WashApi.trade(body.orgId, body.goodsId, body.skuId);
+          return { ok: true, orderNo: wtd.orderNo, tradeNo: wtd.tradeNo };
+        }
+        if (path === '/api/wash/prepay') {
+          var wpay = await WashApi.prepay(body.orderNo);
+          return { ok: true, orderNo: wpay.orderNo, payUrl: washAlipayUrl(wpay.param),
+                   exist: wpay.exist, gateway: wpay.gateway, payTypeList: wpay.payTypeList };
+        }
+        if (path === '/api/wash/shopbal') {
+          var wsb = await WashApi.shopBalances();
+          return { ok: true, items: wsb.items, total: wsb.total };
         }
         // ---------------- 慧生活798（直饮水） ----------------
         // 和 bridge.py 的 /api/water/* **一一对应**（路径、字段、错误形状都一样），
@@ -8233,6 +8378,7 @@
         if (e instanceof EamsError && e.kind === 'auth') out.authFail = true;
         return out;
       }
+
     },
     /**
      * 用系统浏览器打开链接。更新下载、GitHub、应用商店都走它。

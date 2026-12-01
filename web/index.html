@@ -985,7 +985,14 @@
                 <!-- 🔴 null 走「没读到」，绝不兜底成 0 —— 三家同一个规矩。 -->
                 <span class="wtpair-v" id="washBalV">—</span>
               </div>
+              <!-- 小票（官方叫「店铺余额」）：只能在这家店的机器上抵扣，
+                   和上面那一格的钱不通用，所以分两行写，不合并成一个总数。 -->
+              <div class="wtpair-i" id="washShopRow">
+                <span class="wtpair-k">小票</span>
+                <span class="wtpair-v" id="washShopV">—</span>
+              </div>
             </div>
+            <p class="tip note" id="washShopTip" hidden></p>
             <p class="tip note" id="washBalTip" hidden></p>
           </div>
 
@@ -1007,11 +1014,14 @@
                 </div>
               </div>
               <div id="washSkus"></div>
+              <!-- 选了套餐才出现这颗主按钮。认出来之后上面的「扫一扫」会隐去，
+                   一屏只留一个主按钮。 -->
+              <button type="button" class="btn primary block" id="washPayBtn" hidden></button>
             </div>
-            <!-- 🔴 这条路走不通时最该看到的一句话。官方扫码会跳支付宝，
-                 我们这边只能看不能付，所以直说。 -->
-            <p class="tip note" id="washPayNote">胖乖生活要在手机支付宝里下单，
-              这个页面只能看设备信息。要洗衣服请用官方 App 或支付宝扫码。</p>
+            <!-- 🔴 这一句是兜底话：没选套餐 / 没扫到机器时，让人知道下一步去哪儿。
+                 能付的时候按钮已经在上面了，这里只管说不清的情况。 -->
+            <p class="tip note" id="washPayNote">选中一个套餐就能下单，会跳到支付宝去付；
+              付完回来会自动刷新订单。这台机器没开支付宝渠道的话，只提示原因，不下单。</p>
           </div>
 
           <!-- 历史订单：默认收起，卡头留最近一笔。形状照抄趣智校园那张。 -->

@@ -1042,7 +1042,14 @@ public class NativeBridge {
         if (u.length() > 2048) return "fail: 地址太长";
         String lower = u.toLowerCase(java.util.Locale.ROOT);
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
-            return "fail: 只认网页地址";
+            // 2026-12-02：胖乖生活下单要跳支付宝，官方走
+            // `alipays://platformapi/startapp?appId=20000125&orderSuffix=...`
+            // （pangguai-ios 也是这么跳的，不需要引支付宝 SDK）。
+            //   只放这一个 scheme —— 它来自我们自己的订单串，没有别的入口，
+            //   且和 http/https 走同一条 ACTION_VIEW 代码路径。
+            if (!lower.startsWith("alipays://")) {
+                return "fail: 只认网页地址";
+            }
         }
         try {
             Intent it = new Intent(Intent.ACTION_VIEW, Uri.parse(u));

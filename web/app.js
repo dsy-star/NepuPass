@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 2;
+const APP_BETA_SEQ = 3;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -18627,8 +18627,12 @@ const WASH_UI = {
   phone: '',
   avail: null,
   bal: null,                // null = 没读到。**绝不当 0 用**
-  goods: null,              // 扫到的设备 { goodsId, name, orgName, jumpAlipay }
+  shop: null,               // 小票（店铺余额）合计。null = 没读到
+  shopList: [],             // [{ shop, machine, coin }]
+  goods: null,              // 扫到的设备 { goodsId, name, orgName, payTypes, orgId }
   skus: [],
+  pick: null,               // 选中的套餐 skuId（null = 没选）
+  paying: '',               // 刚下单跳出去的订单号；回前台靠它决定要不要刷订单
   orders: [],
   orderAt: 0,
 };
@@ -18681,6 +18685,47 @@ function washPaintBal() {
   const ok = typeof n === 'number' && isFinite(n);
   el.textContent = ok ? ('¥' + n.toFixed(2)) : (WASH_UI.linked ? '没读到' : '未登录');
   el.classList.toggle('unknown', !ok);
+  washPaintShop();
+}
+
+/** 小票（店铺余额）。和账号余额分开画：这两笔钱不通用。 */
+function washPaintShop() {
+  const el = $('washShopV');
+  if (!el) return;
+  const n = WASH_UI.shop;
+  const ok = typeof n === 'number' && isFinite(n);
+  el.textContent = ok ? ('¥' + n.toFixed(2)) : (WASH_UI.linked ? '没读到' : '未登录');
+  el.classList.toggle('unknown', !ok);
+  const tip = $('washShopTip');
+  if (!tip) return;
+  const list = WASH_UI.shopList || [];
+  if (!WASH_UI.linked || !ok) { tip.hidden = true; tip.textContent = ''; return; }
+  if (!list.length) {
+    // 接口通了、且真的一条都没有 —— 这是「没充过」，不是「读不到」。
+    // 没充过时只说一句短的：这一行在 320 小屏上每多一行都要顶破一屏。
+    tip.textContent = '没充过小票，它和上面的余额不通用。';
+    tip.hidden = false;
+    tip.classList.remove('bad');
+    return;
+  }
+  const shops = [];
+  list.forEach((x) => {
+    const s = String((x && x.shop) || '').trim();
+    if (s && shops.indexOf(s) < 0) shops.push(s);
+  });
+  tip.textContent = shops.length
+    ? ('只能在 ' + shops.join('、') + ' 抵扣，和上面的余额不通用。')
+    : '小票只能在那家店抵扣，和上面的余额不通用。';
+  tip.hidden = false;
+  tip.classList.remove('bad');
+}
+
+function washShopTip(msg, bad) {
+  const tip = $('washShopTip');
+  if (!tip) return;
+  tip.textContent = msg || '';
+  tip.hidden = !msg;
+  tip.classList.toggle('bad', !!bad);
 }
 
 /** 扫到设备之后那块：设备名 + 门店 + 套餐价格。**全是只读信息**。 */
@@ -18696,19 +18741,45 @@ function washPaintGoods() {
   const list = $('washSkus');
   if (!list) return;
   const arr = WASH_UI.skus || [];
+  const go = $('washPayBtn');
   if (!arr.length) {
     list.innerHTML = '<p class="tip note">这台机器没列套餐，可能不用挑档位。</p>';
+    if (go) go.hidden = true;
     return;
   }
+  // 选中态跟着 pick 走；扫了另一台机器后 pick 是上一台的 skuId，这里归零重选。
+  if (WASH_UI.pick != null && !arr.some((k) => k.skuId === WASH_UI.pick)) WASH_UI.pick = null;
   list.innerHTML = arr.map((k) => (
-    '<div class="wtbill">' +
+    '<button type="button" class="wtbill wtbill-pick' + (k.skuId === WASH_UI.pick ? ' on' : '') + '"' +
+      ' data-sku="' + esc(String(k.skuId == null ? '' : k.skuId)) + '"' +
+      ' aria-pressed="' + (k.skuId === WASH_UI.pick ? 'true' : 'false') + '">' +
       '<span class="wtbill-main">' +
         '<span class="wtbill-t1">' + esc(k.name || '套餐') + '</span>' +
         '<span class="wtbill-t2">' + esc(k.feature || k.unit || '') + '</span>' +
       '</span>' +
       '<span class="wtbill-money">' + esc(washMoney(k.price)) + '</span>' +
-    '</div>'
+    '</button>'
   )).join('');
+  list.querySelectorAll('button[data-sku]').forEach((b) => {
+    b.addEventListener('click', () => washPickSku(Number(b.dataset.sku)));
+  });
+  if (go) {
+    const k = washCurSku();
+    go.hidden = !k;
+    if (k) go.textContent = '去支付 ' + washMoney(k.price);
+  }
+}
+
+function washCurSku() {
+  const arr = WASH_UI.skus || [];
+  for (let i = 0; i < arr.length; i++) if (arr[i].skuId === WASH_UI.pick) return arr[i];
+  return null;
+}
+
+function washPickSku(skuId) {
+  if (!skuId) return;
+  WASH_UI.pick = skuId;
+  washPaintGoods();
 }
 
 function washPaintOrders() {
@@ -18852,7 +18923,7 @@ async function renderWash() {
   // 首次登录时那一份根本是空的（登录接口不回余额）。2026-12-01 之前这里
   // 从不调 info，于是余额永远停在「没读到」—— 用户第一次进去就看到三个字。
   // 这里和订单并行拉：两个互不依赖，串着等会白等一个往返。
-  const jobs = [washLoadOrders(1), washLoadInfo()];
+  const jobs = [washLoadOrders(1), washLoadInfo(), washLoadShop()];
   await Promise.all(jobs);
 }
 
@@ -18869,6 +18940,29 @@ async function washLoadInfo() {
     washPaintBal();
     washBalTip('', false);
   } catch (e) { /* 余额读不到不影响别的 */ }
+}
+
+/** 小票（店铺余额）。单独一条接口，单独失败 —— 读不到只弄脏小票那一行。 */
+async function washLoadShop() {
+  try {
+    const r = await api('/api/wash/shopbal', {});
+    if (!r || !r.ok) {
+      if (r && r.kind === 'auth') washExpire();
+      WASH_UI.shop = null;
+      WASH_UI.shopList = [];
+      washPaintShop();
+      washShopTip('小票余额没读到：' + ((r && r.error) || '服务端没回话'), true);
+      return;
+    }
+    WASH_UI.shop = washNum(r.total);
+    WASH_UI.shopList = Array.isArray(r.items) ? r.items : [];
+    washPaintShop();
+  } catch (e) {
+    WASH_UI.shop = null;
+    WASH_UI.shopList = [];
+    washPaintShop();
+    washShopTip('小票余额没读到：' + ((e && e.message) || e), true);
+  }
 }
 
 /** 只在真的看得见这一块时才联网。三道门和 qzMaybeRender 一模一样。 */
@@ -18989,6 +19083,9 @@ async function washLogin() {
     store.set(KEY.washPhone, phone);
     if ($('washSms')) $('washSms').value = '';
     WASH_UI.expired = false;
+  WASH_UI.shop = null;
+  WASH_UI.shopList = [];
+  washPaintShop();
     washCancelLogin();
     toast(r.soft ? '已登录胖乖生活（凭据用的是备用加密方式存的，下次打开仍然记得）'
                  : '已登录胖乖生活');
@@ -19015,6 +19112,9 @@ async function washLogout() {
   // 主动退出不是「过期」：留着那个标记，下次进来会看到「登录过期了」
   // 而不是「还没登录胖乖生活」—— 同一件事两种说法，用户会以为出错了。
   WASH_UI.expired = false;
+  WASH_UI.shop = null;
+  WASH_UI.shopList = [];
+  washPaintShop();
   try { await api('/api/wash/logout'); } catch (e) { /* 清本地就够 */ }
   toast('已退出');
   washStateAt = 0;
@@ -19044,6 +19144,7 @@ async function washScan(raw) {
   if (box) box.hidden = true;
   WASH_UI.goods = null;
   WASH_UI.skus = [];
+  WASH_UI.pick = null;   // 上一台选的套餐不能跟着到新机器上
   try {
     const r = await api('/api/wash/scan', { raw: String(raw || '') });
     if (!r || !r.ok) {
@@ -19064,6 +19165,95 @@ async function washScan(raw) {
     washScanTip('', false);
   } catch (e) {
     washScanTip('认不出来：' + ((e && e.message) || e), true);
+  }
+}
+
+/* ---- 下单去支付宝（2026-12-02）--------------------------------------
+ *
+ *  官方那条链路是四步：选套餐 → 「请放入衣物，确认机门已关闭」→ 提交订单
+ *  （优惠券/积分/支付方式）→ 支付宝。我们做其中能做的两步半：
+ *    选套餐 = 已有 skus；确认关门 = 一句 askConfirm；
+ *    提交订单 = trade/create；去支付 = prePay(13) 拼 alipays:// 交给支付宝。
+ *  🔴 **不引支付宝 SDK**：pangguai-ios 也是这么跳的
+ *     （`alipays://platformapi/startapp?appId=20000125&orderSuffix=<订单串>`）。
+ *  🔴 优惠券 / 积分 / 闪购学生福利那一排**不做**：wash 那边是硬编码
+ *     `oldPromotionId:"3482"`，没有真正的券列表接口，做了也只能显示「暂无可用」。
+ *
+ *  🔴 下单是真花钱、真启动机器的动作，所以：
+ *     1. 先看这台机器开没开支付宝渠道（`goods/normal/details` 的 `payTypes`），
+ *        没开就**不下单** —— 留下一笔「未支付订单」比不下单更糟，
+ *        它在官方 App 里会一直挂着，还要人去取消。
+ *     2. 下单前必须确认机门已关（官方那一屏就是这个意思）。
+ *     3. 跳出去之后不谎报「已支付」：回来只刷订单，钱付没付看订单状态。
+ */
+
+/** 支付宝渠道：13 是标准值，15 在 iOS 那边也当支付宝（见 payTitle）。 */
+function washAlipayOpen(g) {
+  const list = (g && Array.isArray(g.payTypes)) ? g.payTypes : [];
+  return list.indexOf(13) >= 0 || list.indexOf(15) >= 0;
+}
+
+async function washPay() {
+  if (WASH_UI.busy) return;
+  const g = WASH_UI.goods;
+  const k = washCurSku();
+  if (!g || !k) { washScanTip('先点一行选个套餐', false); return; }
+
+  // 渠道没开就别往下走（这一步不联网，判的是详情接口已经回的数字数组）。
+  if (g.payTypes && g.payTypes.length && !washAlipayOpen(g)) {
+    washScanTip('这台机器没开支付宝渠道，付不了。要洗请用官方 App 或支付宝扫码。', true);
+    return;
+  }
+
+  const nm = g.name || ('设备 ' + g.goodsId);
+  // 官方那一屏：「请放入衣物，确认机门已关闭 / 支付成功后，将自动开始洗涤」。
+  const ok = await askConfirm(
+    '衣物放好了吗？',
+    nm + ' · ' + (k.name || '套餐') + ' ' + washMoney(k.price) +
+      '。机门要关严；付成功后这台机器会直接开始，中途不好停。',
+    '门已关，去支付', false);
+  if (!ok) return;
+
+  WASH_UI.busy = true;
+  const btn = $('washPayBtn');
+  const btnText = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '正在下单…'; }
+  try {
+    const t = await api('/api/wash/trade',
+                        { orgId: g.orgId, goodsId: g.goodsId, skuId: k.skuId });
+    if (!t || !t.ok) {
+      if (t && t.kind === 'auth') { washExpire(); return; }
+      washScanTip('下单没成：' + ((t && t.error) || '不知道哪里错了'), true);
+      return;
+    }
+    // 订单已经建好了。这一步再失败，那笔单会挂着 —— 必须把订单号说出口，
+    // 让人能去官方 App 里找到它、取消它。
+    WASH_UI.paying = String(t.orderNo || '');
+    const p = await api('/api/wash/prepay', { orderNo: t.orderNo });
+    if (!p || !p.ok) {
+      if (p && p.kind === 'auth') { washExpire(); return; }
+      const why = (p && p.error) || '没给支付串';
+      washScanTip('订单下了（' + WASH_UI.paying + '）但没能拉起支付：' + why +
+                  '。这单在官方 App 或支付宝里能继续付，也能取消。', true);
+      return;
+    }
+    if (!p.payUrl) {
+      washScanTip('订单下了（' + WASH_UI.paying + '）但支付串是空的，' +
+                  '去官方 App 或支付宝里付这一单。', true);
+      return;
+    }
+    if (!openExternal(p.payUrl)) {
+      // 十有八九是没装支付宝（ActivityNotFoundException）。
+      washScanTip('订单下了（' + WASH_UI.paying + '），但打不开支付宝 —— ' +
+                  '这台手机可能没装。装好再来，或去官方 App / 支付宝扫码付。', true);
+      return;
+    }
+    toast('跳到支付宝了，付完回来会自动刷新订单', 2600);
+  } catch (e) {
+    washScanTip('没走通：' + ((e && e.message) || e), true);
+  } finally {
+    WASH_UI.busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = btnText; }
   }
 }
 
@@ -19100,6 +19290,26 @@ $('washOrderToggle') && $('washOrderToggle').addEventListener('click', () => {
 });
 $('washOrderMore') && $('washOrderMore').addEventListener('click', () => {
   washLoadOrders(Math.floor(WASH_UI.orders.length / 40) + 1);
+});
+$('washPayBtn') && $('washPayBtn').addEventListener('click', () => { washPay(); });
+
+/* 从支付宝回来：刷新一次订单和余额。
+ * 🔴 只说「刷新了」，不说「付成功了」—— 用户很可能在支付宝里按了返回。
+ *    这一单到底付没付，看订单列表里那条的状态，别替支付宝下结论。 */
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !WASH_UI.paying) return;
+  WASH_UI.paying = '';
+  if (curFeat() !== 'wash') return;
+  const jobs = [washLoadOrders(1), washLoadInfo()];
+  Promise.all(jobs).then(() => {
+    const box = $('washOrderBox');
+    if (box) {
+      box.hidden = false;
+      const tg = $('washOrderToggle');
+      if (tg) tg.setAttribute('aria-expanded', 'true');
+    }
+    toast('已经刷新订单和余额');
+  });
 });
 
 /* ------------------------------------------------------------------ 登录 */
