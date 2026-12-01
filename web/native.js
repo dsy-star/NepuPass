@@ -7071,9 +7071,18 @@
       'sign': sg.sign,
     };
     if (tk) headers['Authorization'] = tk;
+    // 🔴 token 必须**同时**放进表单体。官方 ApiService.kt 里每个需要登录的
+    //    接口签名都是 `@Field("token") token: String` —— 服务端读的是**表单体**
+    //    里的 token，不是 Authorization 头（头只有那个拦截器顺手加的）。
+    //    2026-12-01 只放了头，于是登录成功后第一次拉订单就拿到
+    //    `{code:2 未登录}`，界面报「登录过期了」，重登多少次都一样。
+    var body = {};
+    var src = params || {};
+    Object.keys(src).forEach(function (k) { body[k] = src[k]; });
+    if (tk) body.token = tk;
     var r;
     try {
-      r = await pfHttp('POST', WASH.BASE + '/' + path, form(params || {}), headers);
+      r = await pfHttp('POST', WASH.BASE + '/' + path, form(body), headers);
     } catch (e) {
       throw washErr('连不上胖乖生活：' + ((e && e.message) || e), 'net');
     }

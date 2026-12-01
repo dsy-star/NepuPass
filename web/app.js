@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 1;
+const APP_BETA_SEQ = 2;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -18623,6 +18623,7 @@ const WASH_UI = {
   cd: 0, timer: 0,          // 发码倒计时
   checked: false,           // 查过没有。`linked:false`+`checked:false` = 还没查
   linked: false,
+  expired: false,           // 真过期了。见 renderWash 开头那道守卫
   phone: '',
   avail: null,
   bal: null,                // null = 没读到。**绝不当 0 用**
@@ -18788,6 +18789,10 @@ async function washLoadOrders(page) {
 function washExpire(msg) {
   WASH_UI.linked = false;
   WASH_UI.checked = true;
+  // 记一笔：真过期之后，同一次进页面里那些「顺手重画」（切胶囊、回前台）
+  // 不能又把 #washOn 翻出来 —— 2026-12-01 那版就会，用户会看到
+  // 「提示过期了，卡片却还在」。登录成功 / 重新进页面时清掉。
+  WASH_UI.expired = true;
   WASH_UI.bal = null;
   WASH_UI.goods = null;
   WASH_UI.skus = [];
@@ -18803,6 +18808,15 @@ function washExpire(msg) {
 async function renderWash() {
   const off = $('washNeedLogin'), on = $('washOn');
   if (!off || !on) return;
+  // 刚刚确认过期过就别再翻回「已登录」那张卡。清标记只有两条路：
+  // 登录成功（washLogin 里）和 logout（washLogout 里）。
+  if (WASH_UI.expired) {
+    off.hidden = false;
+    on.hidden = true;
+    washPaintBal();
+    renderFeatSeg();
+    return;
+  }
   let r = null;
   try {
     r = await api('/api/wash/state');
@@ -18834,7 +18848,27 @@ async function renderWash() {
   washBalTip('', false);
   washPaintGoods();
   washPaintOrders();
-  await washLoadOrders(1);
+  // 余额只在 `user/info` 里是新的：`state()` 给的是**上次**存下来的那份，
+  // 首次登录时那一份根本是空的（登录接口不回余额）。2026-12-01 之前这里
+  // 从不调 info，于是余额永远停在「没读到」—— 用户第一次进去就看到三个字。
+  // 这里和订单并行拉：两个互不依赖，串着等会白等一个往返。
+  const jobs = [washLoadOrders(1), washLoadInfo()];
+  await Promise.all(jobs);
+}
+
+/** 顺手刷一次昵称和余额。读不到不算错（离线时订单那边会说话）。 */
+async function washLoadInfo() {
+  try {
+    const r = await api('/api/wash/info', {});
+    if (!r || !r.ok) {
+      if (r && r.kind === 'auth') washExpire();
+      return;
+    }
+    const n = washNum(r.balance);
+    WASH_UI.bal = n;
+    washPaintBal();
+    washBalTip('', false);
+  } catch (e) { /* 余额读不到不影响别的 */ }
 }
 
 /** 只在真的看得见这一块时才联网。三道门和 qzMaybeRender 一模一样。 */
@@ -18954,6 +18988,7 @@ async function washLogin() {
     if (!r || !r.ok) { washLoginTip((r && r.error) || '登录失败', true); return; }
     store.set(KEY.washPhone, phone);
     if ($('washSms')) $('washSms').value = '';
+    WASH_UI.expired = false;
     washCancelLogin();
     toast(r.soft ? '已登录胖乖生活（凭据用的是备用加密方式存的，下次打开仍然记得）'
                  : '已登录胖乖生活');
@@ -18977,6 +19012,9 @@ async function washLogout() {
   WASH_UI.skus = [];
   WASH_UI.orders = [];
   WASH_UI.orderAt = 0;
+  // 主动退出不是「过期」：留着那个标记，下次进来会看到「登录过期了」
+  // 而不是「还没登录胖乖生活」—— 同一件事两种说法，用户会以为出错了。
+  WASH_UI.expired = false;
   try { await api('/api/wash/logout'); } catch (e) { /* 清本地就够 */ }
   toast('已退出');
   washStateAt = 0;
