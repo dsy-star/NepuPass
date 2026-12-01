@@ -137,7 +137,7 @@ const APP_CODE = 2040;
  *    'beta' 的包不许当正式清单发（code 撞号），'stable' 的包不许进测试清单
  *    （同一版号下分不清谁是谁）。
  * 🔴 这个文件在公开仓库里，改完直接提交 —— 它不是密钥，别学 BETA_KEY 那套。 */
-const APP_CHANNEL = 'beta';
+const APP_CHANNEL = 'stable';
 
 /* 测试版序号（2026-11-07 起）：同一版号下的 v1 / v2 / v3…，正式版永远是 0。
  *
@@ -146,7 +146,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 6;
+const APP_BETA_SEQ = 0;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
