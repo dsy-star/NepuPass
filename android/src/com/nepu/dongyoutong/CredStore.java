@@ -91,6 +91,13 @@ public final class CredStore {
      *    走同一份 savePlain，别另抄一份加解密。
      */
     private static final String FIELD_QZXY = "qzxy.state";
+    /**
+     * 胖乖生活（洗衣机/洗鞋机）：整段 JSON（token + 手机号 + 最近的订单）。
+     *
+     * 🔴 `token` 就是一张长期门票（服务端只认 `code:2` = 过期），
+     *    必须和 water/qzxy 一样走 savePlain，别另抄一份加解密。
+     */
+    private static final String FIELD_WASH = "wash.state";
     private static final String SALT = "cred.salt";
     private static final String KEY_ALIAS = "hangyuantong.cred.v1";
     private static final String TRANSFORM = "AES/GCM/NoPadding";
@@ -185,6 +192,30 @@ public final class CredStore {
 
     public static void clearQzxy() {
         clearField(FIELD_QZXY);
+    }
+
+    // ---- 胖乖生活（共享洗衣机）----
+    // 和上面两套同一套：存整段 JSON，走 savePlain。
+
+    /** 空串表示成功，其余为 soft 或 fail: 原因。 */
+    public static String saveWash(String json) {
+        if (json == null || json.isEmpty()) return "fail: 没有可存的数据";
+        return savePlain(FIELD_WASH, json);
+    }
+
+    /** 取回 JSON。解不开返回空串（当作没登录），绝不把异常抛给 JS。 */
+    public static String loadWash() {
+        return loadPlain(FIELD_WASH);
+    }
+
+    /** "none" / "ok" / "broken"，给界面区分「没登录」和「存着但解不开」。 */
+    public static String washState() {
+        if (readBlob(FIELD_WASH).isEmpty()) return "none";
+        return loadPlain(FIELD_WASH).isEmpty() ? "broken" : "ok";
+    }
+
+    public static void clearWash() {
+        clearField(FIELD_WASH);
     }
 
     private static String saveInto(String field, String user, String pass) {

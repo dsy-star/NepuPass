@@ -58,7 +58,11 @@ public class NativeBridge {
                     //   和 ilife798 是**同一类**：都是校园末端硬件平台的第三方
                     //   HTTP 服务，本机凭据只发给它自己，不跨站。
                     //   ⇒ 进请求闸是正经事，不是「顺手放开」。
-                    || host.equals("china-qzxy.cn") || host.endsWith(".china-qzxy.cn");
+                    || host.equals("china-qzxy.cn") || host.endsWith(".china-qzxy.cn")
+                    // 2026-12-01：胖乖生活（共享洗衣机/洗鞋机）。
+                    //   和 ilife798、china-qzxy 同一类：校园末端硬件平台的第三方
+                    //   HTTP 服务，本机凭据（就一个 token）只发给自己，不跨站。
+                    || host.equals("qiekj.com") || host.endsWith(".qiekj.com");
         } catch (Exception ignored) {
             return false;
         }
@@ -407,6 +411,32 @@ public class NativeBridge {
     @JavascriptInterface
     public void clearQzxy() {
         CredStore.clearQzxy();
+    }
+
+    // ---- 胖乖生活（共享洗衣机，2026-12-01）----
+    // 同上：存 / 取 / 查状态。漏一个就会出现「登上了，关掉再打开又要登」。
+
+    /** 空串 = 存好了，其余是原因（界面应原样显示具体原因）。 */
+    @JavascriptInterface
+    public String saveWash(String json) {
+        return CredStore.saveWash(json);
+    }
+
+    /** 取回 JSON。解不开返回空串（当作没登录），不把异常抛给 JS。 */
+    @JavascriptInterface
+    public String loadWash() {
+        return CredStore.loadWash();
+    }
+
+    /** "none" / "ok" / "broken"，用来区分「没登录」和「存着但解不开」。 */
+    @JavascriptInterface
+    public String washState() {
+        return CredStore.washState();
+    }
+
+    @JavascriptInterface
+    public void clearWash() {
+        CredStore.clearWash();
     }
 
     // ---- 学习通（作业待办）----

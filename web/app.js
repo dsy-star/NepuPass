@@ -54,6 +54,9 @@ const KEY = {
         实际多半是同一个手机号，但「同一个」是巧合，不是规矩 ——
         共用一个键的话，用户在那边输错一次，这边下次打开就带着错号。 */
   qzPhone: 'zt.qzphone',
+  /* 上次登录胖乖生活用的手机号（2026-12-01）。同 qzPhone 的道理：
+     三家三套账号，不共用一个键。 */
+  washPhone: 'zt.washphone',
   /* 手动标了「我交过了」的作业（2026-11-13）。
      格式 `{"课程|标题": 标记那一刻的截止秒}`，只存没交的那几条，做完就删。
 
@@ -96,8 +99,8 @@ const DAY_CN = ['一', '二', '三', '四', '五', '六', '日'];
    这种没法解释的事。现在 build_apk.py 从这里读，更新清单里的
    version/code 也由 tools/make_update_json.py 从这里读。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '0.2.2';
-const APP_CODE = 2040;
+const APP_VERSION = '0.3.0';
+const APP_CODE = 3000;
 
 /* 功能说明书的地址（2026-11-15）。
  *
@@ -137,7 +140,7 @@ const APP_CODE = 2040;
  *    'beta' 的包不许当正式清单发（code 撞号），'stable' 的包不许进测试清单
  *    （同一版号下分不清谁是谁）。
  * 🔴 这个文件在公开仓库里，改完直接提交 —— 它不是密钥，别学 BETA_KEY 那套。 */
-const APP_CHANNEL = 'stable';
+const APP_CHANNEL = 'beta';
 
 /* 测试版序号（2026-11-07 起）：同一版号下的 v1 / v2 / v3…，正式版永远是 0。
  *
@@ -146,7 +149,7 @@ const APP_CHANNEL = 'stable';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 0;
+const APP_BETA_SEQ = 1;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -618,7 +621,7 @@ async function api(path, body) {
   if (path === '/api/state') {
     return { ok: true, data: DATA, config: CFG, version: APP_VERSION, native: NATIVE };
   }
-  if (/^\/api\/(water|cx|qzxy)\//.test(path)) {
+  if (/^\/api\/(water|cx|qzxy|wash)\//.test(path)) {
     if (NATIVE) return window.NativeApi.handle(path, body || {});
     return { ok: false, kind: 'native_unavailable', error: '此功能需在东油通 Android 版使用' };
   }
@@ -2141,6 +2144,7 @@ function switchTab(name) {
     // 趣智校园那一行（2026-11-30）。和 wtStateRefresh 同一个形状：
     // 先拿手里的画，再异步问一次。60 秒内不重复问，见 qzAccRefresh。
     qzAccRefresh();
+    washAccRefresh();
   }
   // 功能页：先把选择条和面板显隐摆好，再画内容。
   // 🔴 顺序不能反：renderWater() 会写 #wtNeedLogin / #waterOn 的 hidden，
@@ -8457,6 +8461,16 @@ function accRows() {
     act: QZ_UI.linked ? '退出' : '登录',
   });
 
+  // 胖乖生活（2026-12-01）。守卫同样单写 —— 三家东西，一个挂了不能拖垮别的。
+  rows.push({
+    id: 'wash', k: '胖乖生活',
+    on: !!WASH_UI.linked,
+    text: WASH_UI.linked
+      ? (WASH_UI.phone ? wtMaskPhone(WASH_UI.phone) : '') + ' · 已登录'
+      : (WASH_UI.checked ? '还没登录 · 洗衣机扫码要用它' : '还没查过'),
+    act: WASH_UI.linked ? '退出' : '登录',
+  });
+
   return rows;
 }
 
@@ -8508,6 +8522,10 @@ $('accList').addEventListener('click', (e) => {
   if (who === 'qz') {
     // 同一套动作：登着就退出，没登就地展开趣智校园那张表。
     qzAccTap();
+    return;
+  }
+  if (who === 'wash') {
+    washAccTap();
     return;
   }
   if (who === 'school') {
@@ -12887,9 +12905,14 @@ $('wtScanClose').addEventListener('click', () => { wtScanStop(); });
 $('wtScanPaste').addEventListener('click', () => {
   // 粘贴那条路也要跟着走对应功能的输入框：相机的路断了不等于这个人
   // 想加的不是热水器。原来这里写死 wtAddDev，趣智校园点了会去加饮水机。
-  const qz = WT_SCAN.mode === 'qzxy';
+  const mode = WT_SCAN.mode;
   wtScanStop();
-  if (qz) qzAddDev(); else wtAddDev();
+  if (mode === 'qzxy') qzAddDev();
+  else if (mode === 'wash') {
+    // 胖乖的码是一整条 URL，粘贴进来直接喂给识别那一步。
+    openInput('粘贴机器码', '机器码里那串 NQT 就够', '二维码里的内容', '识别')
+      .then((txt) => { if (txt) washScan(txt); });
+  } else wtAddDev();
 });
 // 2026-11-10：原来这里给 `#wtStop`（顶部那条上的按钮）挂监听。
 // 那条已经删了 —— 「停止」现在就是设备行上那颗「接水」变的，
@@ -14615,7 +14638,7 @@ function wtScanFail(head, why) {
 
 async function wtScanOpen(mode) {
   if (!$('wtScan').hidden) return;
-  WT_SCAN.mode = (mode === 'qzxy') ? 'qzxy' : 'water';
+  WT_SCAN.mode = (mode === 'qzxy' || mode === 'wash') ? mode : 'water';
   WT_SCAN.last = '';
   $('wtScan').hidden = false;
   $('wtScan').classList.remove('bad');
@@ -14745,6 +14768,7 @@ function wtScanTick() {
   if (!r || !r.data) return;
   // 解出来之后交给谁：惠生活认设备编号，趣智校园认 12 位 MAC。
   if (WT_SCAN.mode === 'qzxy') qzScanTaken(r.data);
+  else if (WT_SCAN.mode === 'wash') washScanTaken(r.data);
   else wtScanTaken(r.data);
 }
 
@@ -18189,6 +18213,9 @@ const FEATS = [
   /* 2026-11-29：用户「在功能页的胶囊添加一个趣智校园」。
      两颗 ⇒ 按 CSS 的 `flex: 1 1 0` 各占一半，一行都不用另写。 */
   { id: 'qzxy', name: '趣智校园' },
+  /* 2026-12-01：用户「和趣智校园一样，增加新的胶囊按钮」。
+     三颗 ⇒ `flex: 1 1 0` 三等分，仍然一行 CSS 都不用加。 */
+  { id: 'wash', name: '胖乖生活' },
 ];
 /** 最多并排几颗。超过这个数就改成横向滑动（用户 2026-11-29 的规矩）。 */
 const FEAT_FIT_MAX = 3;
@@ -18253,6 +18280,7 @@ function setFeat(id) {
   // 换到哪一块就画哪一块。放在这里而不是每个调用方各写一遍：
   // 胶囊点选、键盘左右、启动兜底三条路都从这里过。
   qzMaybeRender();
+  washMaybeRender();
 }
 if ($('featSeg')) {
   $('featSeg').addEventListener('keydown', (e) => {
@@ -18577,6 +18605,464 @@ function qzMaybeRender() {
   //    这就是「点功能卡几秒」的另一半（另一半在 renderWater）。
   nextPaint().then(renderQzxy);
 }
+
+/* ---------------- 胖乖生活（共享洗衣机）2026-12-01 ----------------
+ * 用户：「先按照他的那个接一下，接完之后我试试能不能用，不能用再尝试
+ * 新的路，和趣智校园一样，增加新的胶囊按钮」。
+ *
+ * 形状**整套照抄趣智校园**：功能页一个面板（没登录就一句话 + 一颗按钮）、
+ * 登录表在「我的 → 账号管理」、扫码共用同一个浮层。
+ *
+ * 🔴 但三者是三套账号、三套凭据，**不共用任何字段**。
+ * 🔴 这个功能**不能付款**（官方是 App 内拉支付宝 SDK，本项目没有那个依赖）。
+ *    界面上必须说清楚，不许让人以为点了能洗衣服。
+ */
+
+const WASH_UI = {
+  busy: false,
+  cd: 0, timer: 0,          // 发码倒计时
+  checked: false,           // 查过没有。`linked:false`+`checked:false` = 还没查
+  linked: false,
+  phone: '',
+  avail: null,
+  bal: null,                // null = 没读到。**绝不当 0 用**
+  goods: null,              // 扫到的设备 { goodsId, name, orgName, jumpAlipay }
+  skus: [],
+  orders: [],
+  orderAt: 0,
+};
+
+function washNum(v) {
+  if (v === '' || v == null) return null;
+  const n = typeof v === 'number' ? v : parseFloat(String(v).trim());
+  return isFinite(n) ? n : null;
+}
+
+function washMoney(v) {
+  const n = washNum(v);
+  return n == null ? '没读到' : '¥' + n.toFixed(2);
+}
+
+function washBalTip(msg, bad) {
+  const el = $('washBalTip');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.hidden = !msg;
+  el.classList.toggle('bad', !!bad);
+}
+
+function washScanTip(msg, bad) {
+  const el = $('washScanTip');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.hidden = !msg;
+  el.classList.toggle('bad', !!bad);
+}
+
+function washLoginTip(msg, bad) {
+  const el = $('washLoginTip');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.hidden = !msg;
+  el.classList.toggle('bad', !!bad);
+}
+
+function washNeedSay(title, sub) {
+  const t = $('washNeedTitle'), p = $('washNeedSub');
+  if (t && title) t.textContent = title;
+  if (p) p.textContent = sub || '';
+}
+
+function washPaintBal() {
+  const el = $('washBalV');
+  if (!el) return;
+  const n = WASH_UI.bal;
+  const ok = typeof n === 'number' && isFinite(n);
+  el.textContent = ok ? ('¥' + n.toFixed(2)) : (WASH_UI.linked ? '没读到' : '未登录');
+  el.classList.toggle('unknown', !ok);
+}
+
+/** 扫到设备之后那块：设备名 + 门店 + 套餐价格。**全是只读信息**。 */
+function washPaintGoods() {
+  const box = $('washDevBox');
+  if (!box) return;
+  const g = WASH_UI.goods;
+  if (!g) { box.hidden = true; return; }
+  box.hidden = false;
+  const nm = $('washDevName'), org = $('washDevOrg');
+  if (nm) nm.textContent = g.name || ('设备 ' + g.goodsId);
+  if (org) org.textContent = g.orgName || '';
+  const list = $('washSkus');
+  if (!list) return;
+  const arr = WASH_UI.skus || [];
+  if (!arr.length) {
+    list.innerHTML = '<p class="tip note">这台机器没列套餐，可能不用挑档位。</p>';
+    return;
+  }
+  list.innerHTML = arr.map((k) => (
+    '<div class="wtbill">' +
+      '<span class="wtbill-main">' +
+        '<span class="wtbill-t1">' + esc(k.name || '套餐') + '</span>' +
+        '<span class="wtbill-t2">' + esc(k.feature || k.unit || '') + '</span>' +
+      '</span>' +
+      '<span class="wtbill-money">' + esc(washMoney(k.price)) + '</span>' +
+    '</div>'
+  )).join('');
+}
+
+function washPaintOrders() {
+  const box = $('washOrders');
+  if (!box) return;
+  const arr = WASH_UI.orders || [];
+  if (!arr.length) {
+    box.innerHTML = '';
+    const tip = $('washOrderTip');
+    if (tip && WASH_UI.orderAt) {
+      tip.textContent = '还没有订单记录。';
+      tip.hidden = false;
+    }
+    const more = $('washOrderMore');
+    if (more) more.hidden = true;
+    const brief = $('washOrderBrief');
+    if (brief) brief.textContent = '';
+    return;
+  }
+  box.innerHTML = arr.slice(0, 60).map((o) => {
+    const m = washNum(o.money);
+    return '<div class="wtbill">' +
+      '<span class="wtbill-main">' +
+        '<span class="wtbill-t1">' + esc(o.name || o.fn || '洗衣机') + '</span>' +
+        '<span class="wtbill-t2">' + esc((o.at || '') + (o.shop ? ' · ' + o.shop : '')) + '</span>' +
+      '</span>' +
+      (m == null ? '<span class="wtbill-money unknown">金额没读到</span>'
+                 : '<span class="wtbill-money">¥' + m.toFixed(2) + '</span>') +
+    '</div>';
+  }).join('');
+  const brief = $('washOrderBrief');
+  if (brief) {
+    const top = arr[0];
+    brief.textContent = top
+      ? (washNum(top.money) == null ? '金额没读到' : '¥' + washNum(top.money).toFixed(2))
+        + ' · ' + String(top.at || '').slice(5, 10)
+      : '';
+  }
+  const more = $('washOrderMore');
+  if (more) more.hidden = !(WASH_UI.orders.length && WASH_UI.orders.length % 40 === 0);
+  const tip = $('washOrderTip');
+  if (tip) { tip.textContent = ''; tip.hidden = true; }
+}
+
+let washOrderBusy = false;
+async function washLoadOrders(page) {
+  if (washOrderBusy) return;
+  washOrderBusy = true;
+  const more = $('washOrderMore');
+  if (more) more.disabled = true;
+  try {
+    const r = await api('/api/wash/orders', { page: page || 1 });
+    if (!r || !r.ok) {
+      if (r && r.kind === 'auth') { washExpire(); return; }
+      const tip = $('washOrderTip');
+      if (tip) { tip.textContent = '订单没读到：' + ((r && r.error) || '未知原因'); tip.hidden = false; }
+      return;
+    }
+    const items = Array.isArray(r.items) ? r.items : [];
+    if (page && page > 1) {
+      const seen = {};
+      WASH_UI.orders.forEach((o) => { seen[String(o.id)] = 1; });
+      items.forEach((o) => { if (!seen[String(o.id)]) WASH_UI.orders.push(o); });
+    } else {
+      WASH_UI.orders = items;
+    }
+    WASH_UI.orderAt = Date.now();
+    washPaintOrders();
+  } catch (e) {
+    const tip = $('washOrderTip');
+    if (tip) { tip.textContent = '订单没读到：' + ((e && e.message) || e); tip.hidden = false; }
+  } finally {
+    washOrderBusy = false;
+    if (more) more.disabled = false;
+  }
+}
+
+function washExpire(msg) {
+  WASH_UI.linked = false;
+  WASH_UI.checked = true;
+  WASH_UI.bal = null;
+  WASH_UI.goods = null;
+  WASH_UI.skus = [];
+  WASH_UI.orders = [];
+  WASH_UI.orderAt = 0;
+  const off = $('washNeedLogin'), on = $('washOn');
+  if (off) off.hidden = false;
+  if (on) on.hidden = true;
+  washNeedSay('登录过期了', (msg || '重新登一次就好。'));
+  renderFeatSeg();
+}
+
+async function renderWash() {
+  const off = $('washNeedLogin'), on = $('washOn');
+  if (!off || !on) return;
+  let r = null;
+  try {
+    r = await api('/api/wash/state');
+  } catch (e) {
+    r = { ok: false, error: (e && e.message) || String(e) };
+  }
+  const linked = !!(r && r.ok && r.linked);
+  WASH_UI.checked = true;
+  WASH_UI.linked = linked;
+  WASH_UI.phone = (r && r.phone) || '';
+  WASH_UI.avail = !(r && r.available === false);
+  washStateAt = Date.now();
+  if (!linked) {
+    off.hidden = false;
+    on.hidden = true;
+    // 四种「没登」说四句不同的话，理由同趣智校园：把没查到说成没登录是假话。
+    if (r && !r.ok) washNeedSay('读不到登录状态', (r.error || '') + '，稍后再试。');
+    else if (r && r.available === false) washNeedSay('这个版本打不开胖乖生活', '请更新东油通。');
+    else if (r && r.broken) washNeedSay('上次存的登录状态坏了', '重新登一次就好。');
+    else washNeedSay('还没登录胖乖生活', '洗衣机的扫码、余额、订单都要先登录。');
+    washPaintBal();
+    renderFeatSeg();
+    return;
+  }
+  off.hidden = true;
+  on.hidden = false;
+  WASH_UI.bal = washNum(r.balance);
+  washPaintBal();
+  washBalTip('', false);
+  washPaintGoods();
+  washPaintOrders();
+  await washLoadOrders(1);
+}
+
+/** 只在真的看得见这一块时才联网。三道门和 qzMaybeRender 一模一样。 */
+function washMaybeRender() {
+  if (curFeat() !== 'wash') return;
+  const pane = $('featWash');
+  if (!pane || pane.hidden) return;
+  const page = $('page-campus');
+  if (page && page.hidden) return;
+  // 等这一帧画完再读凭据：`/api/wash/state` 落到 Android.loadWash()，
+  // 那是同步的 Keystore 解密，能按住主线程 —— 同趣智校园那条教训。
+  nextPaint().then(renderWash);
+}
+
+/* ---- 账号管理那一侧 ---- */
+
+let washStateAt = 0;
+async function washAccRefresh(force) {
+  if (!force && washStateAt && (Date.now() - washStateAt) < 60000) return;
+  let r = null;
+  try { r = await api('/api/wash/state'); } catch (e) { return; }
+  WASH_UI.checked = true;
+  WASH_UI.linked = !!(r && r.ok && r.linked);
+  WASH_UI.phone = (r && r.phone) || '';
+  WASH_UI.avail = !(r && r.available === false);
+  washStateAt = Date.now();
+  if (CUR_PAGE === 'accounts') renderAccounts();
+  else paintAccCount();
+}
+
+async function washAccTap() {
+  if (WASH_UI.busy) return;
+  if (WASH_UI.linked) { await washLogout(); return; }
+  washOpenLogin();
+}
+
+function washOpenLogin() {
+  if (WASH_UI.avail === false) {
+    toast('这个版本打不开胖乖生活，请更新东油通', 3600);
+    return;
+  }
+  const box = $('washOffAcc');
+  if (!box) return;
+  // 另外两张表先收起来：三套表单同时在屏幕上，用户分不清在登哪个。
+  ['waterOff', 'qzOffAcc'].forEach((k) => { const el = $(k); if (el) el.hidden = true; });
+  box.hidden = false;
+  const ph = $('washPhone');
+  if (ph && !ph.value.trim()) ph.value = store.get(KEY.washPhone, '') || '';
+  washLoginTip('', false);
+  if (box.scrollIntoView) {
+    try { box.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) {}
+  }
+  if ($('washSms')) $('washSms').focus();
+}
+
+function washCancelLogin() {
+  const box = $('washOffAcc');
+  if (box) box.hidden = true;
+  if ($('washSms')) $('washSms').value = '';
+  clearInterval(WASH_UI.timer);
+  WASH_UI.timer = 0; WASH_UI.cd = 0;
+  const b = $('washSend');
+  if (b) { b.disabled = false; b.textContent = '发送'; }
+  washLoginTip('', false);
+}
+
+function washCountdown(sec) {
+  clearInterval(WASH_UI.timer);
+  const btn = $('washSend');
+  let n = sec;
+  const paint = () => {
+    if (n <= 0) {
+      clearInterval(WASH_UI.timer);
+      WASH_UI.timer = 0; WASH_UI.cd = 0;
+      if (btn) { btn.disabled = false; btn.textContent = '发送'; }
+      return;
+    }
+    WASH_UI.cd = n;
+    if (btn) { btn.disabled = true; btn.textContent = n + 's'; }
+    n -= 1;
+  };
+  paint();
+  WASH_UI.timer = setInterval(paint, 1000);
+}
+
+async function washSendSms() {
+  if (WASH_UI.cd > 0) return;
+  const phone = ($('washPhone') && $('washPhone').value || '').trim();
+  if (!/^1\d{10}$/.test(phone)) { washLoginTip('手机号要 11 位数字', true); return; }
+  const btn = $('washSend');
+  if (btn) btn.disabled = true;
+  washLoginTip('正在发…', false);
+  try {
+    const r = await api('/api/wash/sms', { phone });
+    if (!r || !r.ok) { washLoginTip((r && r.error) || '没发出去', true); if (btn) btn.disabled = false; return; }
+    store.set(KEY.washPhone, phone);
+    washCountdown(60);
+    if ($('washSms')) $('washSms').focus();
+  } catch (e) {
+    washLoginTip('发不出去：' + ((e && e.message) || e), true);
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function washLogin() {
+  if (WASH_UI.busy) return;
+  const phone = ($('washPhone') && $('washPhone').value || '').trim();
+  const sms = ($('washSms') && $('washSms').value || '').trim();
+  if (!/^1\d{10}$/.test(phone)) { washLoginTip('手机号要 11 位数字', true); return; }
+  if (!/^\d{4,8}$/.test(sms)) { washLoginTip('验证码是手机收到的那串数字', true); return; }
+  WASH_UI.busy = true;
+  const btn = $('washLogin');
+  if (btn) { btn.disabled = true; btn.textContent = '登录中…'; }
+  washLoginTip('', false);
+  try {
+    const r = await api('/api/wash/login', { phone, sms });
+    if (!r || !r.ok) { washLoginTip((r && r.error) || '登录失败', true); return; }
+    store.set(KEY.washPhone, phone);
+    if ($('washSms')) $('washSms').value = '';
+    washCancelLogin();
+    toast(r.soft ? '已登录胖乖生活（凭据用的是备用加密方式存的，下次打开仍然记得）'
+                 : '已登录胖乖生活');
+    washStateAt = 0;
+    await washAccRefresh(true);
+    await renderWash();
+  } catch (e) {
+    washLoginTip('登录失败：' + ((e && e.message) || e), true);
+  } finally {
+    WASH_UI.busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = '登录'; }
+  }
+}
+
+async function washLogout() {
+  const ok = await askConfirm('退出胖乖生活？',
+    '只清本机的登录状态，账号本身不动，下次还要验证码才能登回来。', '退出', true);
+  if (!ok) return;
+  WASH_UI.bal = null;
+  WASH_UI.goods = null;
+  WASH_UI.skus = [];
+  WASH_UI.orders = [];
+  WASH_UI.orderAt = 0;
+  try { await api('/api/wash/logout'); } catch (e) { /* 清本地就够 */ }
+  toast('已退出');
+  washStateAt = 0;
+  await washAccRefresh(true);
+  await renderWash();
+}
+
+/* ---- 扫码认设备 ---- */
+
+/** 解出一条胖乖的码。认不出就**留在相机里**继续扫（和另外两家同一做法）。 */
+function washScanTaken(raw) {
+  const text = String(raw || '').trim();
+  if (!text || text === WT_SCAN.last) return;
+  WT_SCAN.last = text;
+  if (!/[?&]NQT=/i.test(text) && !/^NQT=/i.test(text)) {
+    wtScanSay('这不是胖乖生活的码');
+    return;
+  }
+  wtScanStop();
+  washScan(text);
+}
+
+/** 码 → goodsId → 设备名 + 套餐。全只读，不花钱。 */
+async function washScan(raw) {
+  washScanTip('正在认这台机器…', false);
+  const box = $('washDevBox');
+  if (box) box.hidden = true;
+  WASH_UI.goods = null;
+  WASH_UI.skus = [];
+  try {
+    const r = await api('/api/wash/scan', { raw: String(raw || '') });
+    if (!r || !r.ok) {
+      if (r && r.kind === 'auth') { washExpire(); return; }
+      washScanTip((r && r.error) || '这台机器没认出来', true);
+      return;
+    }
+    const g = await api('/api/wash/goods', { goodsId: r.goodsId });
+    const info = (g && g.ok && g.goods) ? g.goods : { goodsId: r.goodsId };
+    WASH_UI.goods = info;
+    let skus = [];
+    try {
+      const sk = await api('/api/wash/skus', { goodsId: r.goodsId });
+      if (sk && sk.ok && Array.isArray(sk.items)) skus = sk.items;
+    } catch (e) { /* 套餐读不到不影响认设备 */ }
+    WASH_UI.skus = skus;
+    washPaintGoods();
+    washScanTip('', false);
+  } catch (e) {
+    washScanTip('认不出来：' + ((e && e.message) || e), true);
+  }
+}
+
+async function washScanStart() {
+  if (!wtScanReady()) {
+    // 相机用不了时的退路：让人把码里的内容粘进来（同慧生活那条老路）。
+    const txt = await openInput('扫码不可用', '把机器码里的内容粘进来也行',
+                                '二维码里的内容', '识别');
+    if (txt) washScan(txt);
+    return;
+  }
+  wtScanOpen('wash');
+}
+
+/* ---- 接线 ---- */
+$('washScanBtn') && $('washScanBtn').addEventListener('click', () => { washScanStart(); });
+$('washGoLogin') && $('washGoLogin').addEventListener('click', () => {
+  switchTab('accounts');
+  washOpenLogin();
+});
+$('washSend') && $('washSend').addEventListener('click', () => { washSendSms(); });
+$('washLogin') && $('washLogin').addEventListener('click', () => { washLogin(); });
+$('washLoginCancel') && $('washLoginCancel').addEventListener('click', () => { washCancelLogin(); });
+$('washSms') && $('washSms').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); washLogin(); }
+});
+$('washOrderToggle') && $('washOrderToggle').addEventListener('click', () => {
+  const box = $('washOrderBox');
+  if (!box) return;
+  const open = box.hidden;
+  box.hidden = !open;
+  $('washOrderToggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open && !WASH_UI.orderAt) washLoadOrders(1);
+});
+$('washOrderMore') && $('washOrderMore').addEventListener('click', () => {
+  washLoadOrders(Math.floor(WASH_UI.orders.length / 40) + 1);
+});
 
 /* ------------------------------------------------------------------ 登录 */
 

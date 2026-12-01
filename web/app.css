@@ -3682,6 +3682,7 @@ body::after {
 #cpAppsToggle[aria-expanded="true"] .cpchev { transform: rotate(90deg); }
 #wtBillOpen[aria-expanded="true"] .cpchev { transform: rotate(90deg); }
 #qzBillToggle[aria-expanded="true"] .cpchev { transform: rotate(90deg); }
+#washOrderToggle[aria-expanded="true"] .cpchev { transform: rotate(90deg); }
 
 /* 2026-11-30：`.todohd` 是 div 的形状，趣智校园的消费记录把它做成了
    <button>（整行都能点开）。不重置就会出现浏览器默认的灰底、灰框、

@@ -956,6 +956,83 @@
         </div>
       </div>
 
+      <!-- ================= 功能三：胖乖生活（共享洗衣机）=================
+           2026-12-01 接入。用户：「和趣智校园一样，增加新的胶囊按钮」。
+
+           🔴 三块是三家、三套账号、三套凭据，互不影响。
+           🔴 面板的 hidden 仍然只由 setFeat() 管。
+           🔴 **不能付款**：官方客户端是 App 内直接拉支付宝 SDK 收单，
+              本项目没有那个依赖。这里只做「扫码认设备 → 看它叫什么、
+              有哪些套餐多少钱」＋「历史订单」。界面上必须把这句话说清楚，
+              别让人以为点了能洗衣服。 -->
+      <div class="featpane" id="featWash" data-feat="wash" role="tabpanel"
+           aria-labelledby="featB_wash" hidden>
+
+        <!-- 没登录：和上面两块同一套做法，登录表在「我的 → 账号管理」。 -->
+        <div class="card wtpad" id="washNeedLogin" hidden>
+          <h2 id="washNeedTitle">还没登录胖乖生活</h2>
+          <p class="sub" id="washNeedSub">洗衣机的扫码、余额、订单都要先登录。</p>
+          <button class="btn primary block" id="washGoLogin">去登录</button>
+        </div>
+
+        <div id="washOn" hidden>
+          <!-- 余额 -->
+          <div class="card wtpad">
+            <div class="todohd"><span class="todotitle">余额</span></div>
+            <div class="wtpair">
+              <div class="wtpair-i">
+                <span class="wtpair-k">可用</span>
+                <!-- 🔴 null 走「没读到」，绝不兜底成 0 —— 三家同一个规矩。 -->
+                <span class="wtpair-v" id="washBalV">—</span>
+              </div>
+            </div>
+            <p class="tip note" id="washBalTip" hidden></p>
+          </div>
+
+          <!-- 扫码认设备 -->
+          <div class="card wtpad">
+            <div class="todohd">
+              <span class="todotitle">扫一台机器</span>
+            </div>
+            <p class="sub">扫机器面板上那张码，能看到它叫什么、有哪些档位多少钱。</p>
+            <button class="btn primary block" id="washScanBtn">扫一扫</button>
+            <p class="tip note" id="washScanTip" hidden></p>
+
+            <!-- 认出来之后填这块（含设备名 + 套餐列表） -->
+            <div id="washDevBox" hidden>
+              <div class="wtpair" style="margin-top:10px">
+                <div class="wtpair-i">
+                  <span class="wtpair-k" id="washDevName">—</span>
+                  <span class="wtpair-v" id="washDevOrg"></span>
+                </div>
+              </div>
+              <div id="washSkus"></div>
+            </div>
+            <!-- 🔴 这条路走不通时最该看到的一句话。官方扫码会跳支付宝，
+                 我们这边只能看不能付，所以直说。 -->
+            <p class="tip note" id="washPayNote">胖乖生活要在手机支付宝里下单，
+              这个页面只能看设备信息。要洗衣服请用官方 App 或支付宝扫码。</p>
+          </div>
+
+          <!-- 历史订单：默认收起，卡头留最近一笔。形状照抄趣智校园那张。 -->
+          <div class="card wtpad">
+            <button type="button" class="todohd qzbill-hd" id="washOrderToggle"
+                    aria-expanded="false" aria-controls="washOrderBox">
+              <span class="todotitle">历史订单</span>
+              <span class="v muted" id="washOrderBrief"></span>
+              <svg class="rowico cpchev" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 6l6 6-6 6"/>
+              </svg>
+            </button>
+            <div id="washOrderBox" hidden>
+              <div id="washOrders"></div>
+              <p class="tip note" id="washOrderTip" hidden></p>
+              <button type="button" class="btn block" id="washOrderMore" hidden>加载更多</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
     </div>
   </section>
 
@@ -1576,6 +1653,34 @@
           <button type="button" class="pwdlost" id="qzLoginCancel">取消</button>
           <!-- 说明用 .note（灰、左对齐）；出错才加 .bad。 -->
           <p class="tip note" id="qzLoginTip" hidden></p>
+        </div>
+      </div>
+
+      <!-- 胖乖生活登录表：形状照抄上面那张趣智校园的（少图形验证码，
+           因为它也没有）。2026-12-01 接入。 -->
+      <div id="washOffAcc" hidden>
+        <div class="card wtpad">
+          <h2 id="washLoginTitle">登录胖乖生活</h2>
+          <p class="sub">共享洗衣机用它，和学校账号、慧生活、趣智校园都不通用。</p>
+          <p class="sub small" id="washLoginWhy">短信验证码登录，不用密码。</p>
+        </div>
+        <div class="card wtpad">
+          <label class="field">
+            <span>手机号</span>
+            <input id="washPhone" type="tel" inputmode="numeric" autocomplete="tel"
+                   maxlength="11" placeholder="胖乖生活注册的手机号">
+          </label>
+          <label class="field">
+            <span>短信验证码</span>
+            <span class="wtcap">
+              <input id="washSms" inputmode="numeric" autocomplete="one-time-code"
+                     maxlength="8" placeholder="手机收到的数字">
+              <button type="button" class="wtcap-send" id="washSend">发送</button>
+            </span>
+          </label>
+          <button type="button" class="btn primary block" id="washLogin">登录</button>
+          <button type="button" class="pwdlost" id="washLoginCancel">取消</button>
+          <p class="tip note" id="washLoginTip" hidden></p>
         </div>
       </div>
 

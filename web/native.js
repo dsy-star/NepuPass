@@ -6940,6 +6940,373 @@
     },
   };
 
+  // ------------------------------------------------------ 胖乖生活（共享洗衣机）
+  //
+  // 2026-12-01 接入。契约照第三方客户端 wash（Night-stars-1/wash）的
+  // `ApiService.kt` 实现，**不抓包、不逆向官方 App**。
+  //
+  // 🔴 五件必须先知道的事（和趣智校园那套差别很大，照抄会错）：
+  //    ① **全部是 POST + x-www-form-urlencoded**，连「查一个列表」都是 POST。
+  //       趣智是 GET/POST 混用，这边没有 GET。
+  //    ② 成功判据是 `code === 0`；**`code === 2` 就是登录过期**，而 HTTP
+  //       永远是 200。趣智那套 `success` / `errorCode` 的判据在这里全不适用，
+  //       照抄会得出「登录一直有效」这种假结论。
+  //    ③ 服务端**没有 CORS**（响应头只有 `Vary: *` 和阿里云 WAF 的 `acw_tc`），
+  //       网页版 fetch 必被拦 ⇒ 只能走 `pfHttp` → `Android.req2`。
+  //    ④ 官方客户端给每个请求加 `sign`（见 washSign）。实测**服务端现在并不
+  //       校验**（不带 sign、sign 乱填都照常返回），但那是现在。几十行成本，
+  //       换「哪天开了校验不会全接口静默失败」——那种故障极难查。
+  //    ⑤ **付款没有实现**。官方是 App 内直接 `PayTask.payV2(prepayParam)`
+  //       拉起支付宝 SDK 收单；本项目没有支付宝 SDK 依赖，也不为了一块付款
+  //       面板去加。所以这里能读到设备和价格，下单请回官方 App。
+  var WASH = {
+    BASE: 'https://userapi.qiekj.com',
+    VER: '1.60.3',
+    CHANNEL: 'android_app',
+    // 客户端里写死的那串，见 wash 的 SigningInterceptor.kt。
+    SECRET: 'nFU9pbG8YQoAe1kFh+E7eyrdlSLglwEJeA0wwHB1j5o=',
+  };
+
+  /** 「能当整数用吗」。和趣智校园的 qzInt 是同一件事 —— 直接复用，
+   *  不另写一份：两套实现迟早对「字符串 '12abc' 算不算 12」给出不同答案。 */
+  var intOrNull = qzInt;
+
+  function washErr(msg, kind, code) {
+    var e = new Error(msg);
+    e.kind = kind || 'net';
+    e.code = (code == null ? null : code);
+    return e;
+  }
+
+  /** SHA-256，输出小写十六进制。
+   *
+   *  自己写的原因和 sha1hex 完全一样：`crypto.subtle` 只对安全上下文开放，
+   *  而且只给 Promise —— 签名是同步拼进请求头的，用异步会把手上的代码拧成一团。
+   *  这一份有单测对照 Python 的 hashlib。
+   */
+  function sha256hex(str) {
+    var K = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+      0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+      0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+      0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+      0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+      0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+      0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+      0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+      0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    var bytes = utf8Bytes(str);
+    var ml = bytes.length * 8;
+    bytes.push(0x80);
+    while (bytes.length % 64 !== 56) bytes.push(0);
+    var hi = Math.floor(ml / 0x100000000);
+    var lo = ml >>> 0;
+    bytes.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255);
+    bytes.push((lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+
+    var h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+             0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    var w = new Array(64);
+    var i, j, t1, t2, s0, s1, ch, maj, a, b, c, d, e, f, g, hh;
+    for (i = 0; i < bytes.length; i += 64) {
+      for (j = 0; j < 16; j++) {
+        w[j] = (bytes[i + j * 4] << 24) | (bytes[i + j * 4 + 1] << 16) |
+               (bytes[i + j * 4 + 2] << 8) | bytes[i + j * 4 + 3];
+      }
+      for (j = 16; j < 64; j++) {
+        s0 = ((w[j - 15] >>> 7) | (w[j - 15] << 25)) ^
+             ((w[j - 15] >>> 18) | (w[j - 15] << 14)) ^ (w[j - 15] >>> 3);
+        s1 = ((w[j - 2] >>> 17) | (w[j - 2] << 15)) ^
+             ((w[j - 2] >>> 19) | (w[j - 2] << 13)) ^ (w[j - 2] >>> 10);
+        w[j] = (w[j - 16] + s0 + w[j - 7] + s1) | 0;
+      }
+      a = h[0]; b = h[1]; c = h[2]; d = h[3];
+      e = h[4]; f = h[5]; g = h[6]; hh = h[7];
+      for (j = 0; j < 64; j++) {
+        s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        ch = (e & f) ^ ((~e) & g);
+        t1 = (hh + s1 + ch + K[j] + w[j]) | 0;
+        s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        maj = (a & b) ^ (a & c) ^ (b & c);
+        t2 = (s0 + maj) | 0;
+        hh = g; g = f; f = e; e = (d + t1) | 0;
+        d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0;
+      h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
+      h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0;
+      h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0;
+    }
+    var out = '';
+    for (i = 0; i < 8; i++) out += ('00000000' + (h[i] >>> 0).toString(16)).slice(-8);
+    return out;
+  }
+
+  /** 官方那串拼法的逐字复刻（顺序、`&`、路径前那个 `&` 都不能改）。
+   *  `path` 是**带前导斜杠**的路径，和 `request.url().encodedPath()` 一致。 */
+  function washSign(path, token) {
+    var ts = String(Date.now());
+    var raw = 'appSecret=' + WASH.SECRET
+            + '&channel=' + WASH.CHANNEL
+            + '&timestamp=' + ts
+            + '&token=' + String(token == null ? '' : token)
+            + '&version=' + WASH.VER
+            + '&' + path;
+    return { ts: ts, sign: sha256hex(raw) };
+  }
+
+  /** 一个请求。全部 POST 表单，`params` 是业务字段。 */
+  async function washReq(path, params, token) {
+    var tk = String(token == null ? '' : token);
+    var sg = washSign('/' + path, tk);
+    var headers = {
+      'Accept': 'application/json, text/plain, */*',
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Version': WASH.VER,
+      'channel': WASH.CHANNEL,
+      'timestamp': sg.ts,
+      'sign': sg.sign,
+    };
+    if (tk) headers['Authorization'] = tk;
+    var r;
+    try {
+      r = await pfHttp('POST', WASH.BASE + '/' + path, form(params || {}), headers);
+    } catch (e) {
+      throw washErr('连不上胖乖生活：' + ((e && e.message) || e), 'net');
+    }
+    if (!r || !r.status) throw washErr('胖乖生活没响应', 'net');
+    var js = null;
+    try { js = JSON.parse(r.body); } catch (e) {
+      // 网关 502 会甩一段 HTML 回来 —— 那种情况说「在维护」比说「解析失败」有用。
+      if (r.status !== 200) throw washErr('胖乖生活没响应（' + r.status + '）', 'net');
+      throw washErr('胖乖生活可能在维护，请稍后再试', 'data');
+    }
+    if (!js || typeof js !== 'object') throw washErr('胖乖生活返回了看不懂的东西', 'data');
+    var code = Number(js.code);
+    if (code === 0) return js.data;
+    // code 2 = 未登录/过期。**HTTP 是 200**，只看状态码永远发现不了。
+    if (code === 2) throw washErr('登录已过期，请重新登录', 'auth', 2);
+    if (code === 1001) throw washErr('验证码不对，重新收一次', 'code', 1001);
+    if (code === 2002) throw washErr('发得太频繁了，等一会儿再试', 'limit', 2002);
+    var msg = String((js && js.msg) || '').trim();
+    throw washErr(msg || '没成功', 'biz', isFinite(code) ? code : -1);
+  }
+
+  function washLoad() {
+    if (!(window.Android && typeof Android.loadWash === 'function')) return null;
+    var s = '';
+    try { s = String(Android.loadWash() || ''); } catch (e) { return null; }
+    if (!s) return null;
+    var d;
+    try { d = JSON.parse(s); } catch (e) { return null; }
+    if (!d || typeof d !== 'object' || !d.token) return null;
+    return d;
+  }
+
+  function washSave(obj) {
+    if (!(window.Android && typeof Android.saveWash === 'function')) return 'none';
+    try { return String(Android.saveWash(JSON.stringify(obj)) || ''); }
+    catch (e) { return 'fail: ' + ((e && e.message) || e); }
+  }
+
+  /** 「没登录」和「存着但解不开」要分开说，理由同 qzBroken。 */
+  function washBroken() {
+    if (!(window.Android && typeof Android.washState === 'function')) return false;
+    try { return String(Android.washState() || '') === 'broken'; }
+    catch (e) { return false; }
+  }
+
+  /** 从二维码内容里抠 `NQT`。官方就是 `uri.getQueryParameter("NQT")`，抠不到
+   *  就判「无效二维码」—— 这边不多做猜测，抠不到返回空串。
+   *
+   *  🔴 别拿 qzMacFrom 那套（12 位十六进制的 MAC）。胖乖的码是一整条 URL，
+   *     `NQT` 是里面一个查询参数，长度不定。
+   */
+  function washNqt(text) {
+    var s = String(text == null ? '' : text).trim();
+    if (!s) return '';
+    var m = /[?&]NQT=([^&#\s]+)/i.exec(s);
+    if (m) {
+      try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+    }
+    if (/^NQT=/i.test(s)) {
+      try { return decodeURIComponent(s.slice(4)); } catch (e) { return s.slice(4); }
+    }
+    return '';
+  }
+
+  var WashApi = {
+    /** 这个壳能不能用（网页版、老 APK 都没有 req2 / saveWash）。 */
+    available: function () {
+      return !!(window.Android && typeof Android.req2 === 'function'
+                && typeof Android.saveWash === 'function');
+    },
+
+    state: function () {
+      var st = washLoad();
+      var broken = washBroken();
+      if (!st) {
+        return { ok: true, linked: false, broken: broken,
+                 available: WashApi.available(),
+                 name: '', phone: '', balance: null, at: 0 };
+      }
+      return { ok: true, linked: true, broken: false,
+               available: WashApi.available(),
+               name: String(st.name || ''),
+               phone: String(st.phone || ''),
+               balance: (st.balance == null ? null : String(st.balance)),
+               at: Number(st.at) || 0 };
+    },
+
+    sendSms: async function (phone) {
+      var p = String(phone || '').trim();
+      if (!/^1\d{10}$/.test(p)) throw washErr('手机号要 11 位', 'input');
+      // 🔴 `template` 不能省。漏了服务端回 `{code:1 参数不正确}`，
+      //    而短信一条都没发出去 —— 这是照官方代码走才不会踩的坑。
+      await washReq('common/sms/sendCode', { phone: p, template: 'reg' }, '');
+      return { ok: true };
+    },
+
+    /** 短信验证 → 拿 token。**登录注册一体**：没注册过的号会自动注册。 */
+    login: async function (phone, code) {
+      var p = String(phone || '').trim();
+      var c = String(code || '').trim();
+      if (!/^1\d{10}$/.test(p)) throw washErr('手机号要 11 位', 'input');
+      if (!/^\d{4,8}$/.test(c)) throw washErr('验证码是数字', 'input');
+      var d = await washReq('user/reg',
+                            { phone: p, verify: c, channel: WASH.CHANNEL }, '');
+      var token = String((d && d.token) || '');
+      if (!token) throw washErr('登录成功了，但没拿到凭据，请重试', 'data');
+      var keep = washLoad() || {};
+      var st = {
+        token: token,
+        phone: p,
+        name: String(keep.name || ''),
+        balance: (keep.balance == null ? null : String(keep.balance)),
+        at: Date.now(),
+      };
+      var why = washSave(st);
+      var v = saveVerdict(why);
+      return { ok: v.ok, soft: v.soft, save: why, why: v.why };
+    },
+
+    logout: function () {
+      if (window.Android && typeof Android.clearWash === 'function') {
+        try { Android.clearWash(); } catch (e) { /* 清不掉也不该拦着用户退出 */ }
+      }
+      return { ok: true };
+    },
+
+    /** 昵称 + 余额。顺手把这两样更新进本机（余额只在这次请求后是新的）。 */
+    info: async function () {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var d = await washReq('user/info', {}, st.token);
+      var o = (d && typeof d === 'object') ? d : {};
+      st.name = String(o.userName || st.name || '');
+      st.phone = String(o.phone || st.phone || '');
+      st.balance = (o.balance == null ? null : String(o.balance));
+      washSave(st);
+      return { name: st.name, phone: st.phone, balance: st.balance };
+    },
+
+    /** 扫到码 → 设备。`NQT` 换 `goodsId`，官方就这一步。 */
+    scan: async function (raw) {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var nqt = washNqt(raw);
+      if (!nqt) throw washErr('这不是胖乖生活的码（里面没有 NQT）', 'input');
+      var d = await washReq('goods/scan/v2', { NQT: nqt }, st.token);
+      var o = (d && typeof d === 'object') ? d : {};
+      // 官方模型里 `id` 是 String（GoodsScanResponse.kt），不是 Int。
+      // 后面查详情要 Int，所以在这里统一转一次，转不出来就是认不出这台机器。
+      var id = intOrNull(o.id);
+      if (!id) throw washErr('这台机器没认出来，可能还没绑定商家', 'biz');
+      return {
+        goodsId: id,
+        categoryName: String(o.categoryName || ''),
+        // 这两个字段官方客户端一次都没读过。留着只为在界面上如实说一句
+        // 「这台机器官方是走支付宝里的」，**别拿去判能不能付**。
+        jumpAlipay: !!o.jumpToAlipayFlag || !!o.jumpToAlipayFlag2,
+      };
+    },
+
+    /** 设备信息（名字、门店、客服电话）。全只读，不花钱。 */
+    goods: async function (goodsId) {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var id = intOrNull(goodsId);
+      if (!id) throw washErr('设备编号不对', 'input');
+      var d = await washReq('goods/normal/details', { goodsId: id }, st.token);
+      var o = (d && typeof d === 'object') ? d : {};
+      return {
+        goodsId: intOrNull(o.goodsId) || id,
+        name: String(o.name || ''),
+        orgName: String(o.orgName || ''),
+        brandName: String(o.brandName || ''),
+        serviceTelephone: String(o.serviceTelephone || ''),
+        // 🔴 这里**没有** workStatus。`goods/normal/details` 的返回里根本没这个
+        //    字段（见 wash 的 GoodsDetailsResponse.kt），它是 `goods/latestUsed`
+        //    才有的。照着「详情页能不能洗」去判会永远读到 null —— 与其编一个
+        //    「空闲」骗人，不如不显示这一项。
+      };
+    },
+
+    /** 套餐与价格。**只展示，不下单**（下单要支付宝 SDK，本项目没有）。 */
+    skus: async function (goodsId) {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var id = intOrNull(goodsId);
+      if (!id) throw washErr('设备编号不对', 'input');
+      var d = await washReq('goods/normal/skus', { goodsId: id }, st.token);
+      var arr = Array.isArray(d) ? d : [];
+      var out = [];
+      for (var i = 0; i < arr.length; i++) {
+        var x = arr[i] || {};
+        out.push({
+          skuId: intOrNull(x.skuId),
+          name: String(x.name || ''),
+          feature: String(x.feature || ''),
+          price: String(x.price == null ? '' : x.price),
+          unit: String(x.unit || ''),
+        });
+      }
+      return out;
+    },
+
+    /** 历史订单。`page` 从 1 起。 */
+    orders: async function (page) {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var pg = intOrNull(page);
+      if (!pg || pg < 1) pg = 1;
+      var d = await washReq('order/list',
+                            { page: pg, pageSize: 40, orderStatus: '' }, st.token);
+      var o = (d && typeof d === 'object') ? d : {};
+      var items = Array.isArray(o.items) ? o.items : [];
+      var out = [];
+      for (var i = 0; i < items.length; i++) {
+        var x = items[i] || {};
+        out.push({
+          id: intOrNull(x.id),
+          orderNo: String(x.orderNo || ''),
+          name: String(x.machineName || x.shopName || ''),
+          shop: String(x.shopName || ''),
+          fn: String(x.machineFunctionName || ''),
+          status: intOrNull(x.orderStatus),
+          money: String(x.payPrice == null ? '' : x.payPrice),
+          at: String(x.createTime || ''),
+          minutes: intOrNull(x.markMinutes),
+        });
+      }
+      return { total: intOrNull(o.total) || out.length, page: pg, items: out };
+    },
+  };
+
+
   var NativeApi = {
     /** 把一场考试交给系统日历（Java 侧见 NativeBridge.addCalendar）。
      *
@@ -7063,7 +7430,8 @@
       }
       if (path === '/api/state') return { ok: true, bound: false, credState: 'none' };
       if (path !== '/api/state' && path.indexOf('/api/water/') !== 0 &&
-          path.indexOf('/api/cx/') !== 0 && path.indexOf('/api/qzxy/') !== 0) {
+          path.indexOf('/api/cx/') !== 0 && path.indexOf('/api/qzxy/') !== 0 &&
+          path.indexOf('/api/wash/') !== 0) {
         return { ok: false, kind: 'school_not_configured', error: '东油适配中' };
       }
       try {
@@ -7153,6 +7521,46 @@
         if (path === '/api/qzxy/bills') {
           var qb2 = await QzxyApi.bills(body.month);
           return { ok: true, items: qb2 };
+        }
+        // ---------------- 胖乖生活（共享洗衣机） ----------------
+        // 2026-12-01 接入。**没有付款**：官方是 App 内直接拉支付宝 SDK 收单，
+        // 本项目没有那个依赖。这里只做登录、扫码认设备、看套餐价格、看历史订单。
+        if (path === '/api/wash/state') return WashApi.state();
+        if (path === '/api/wash/sms') {
+          await WashApi.sendSms(body.phone);
+          return { ok: true };
+        }
+        if (path === '/api/wash/login') {
+          var wl = await WashApi.login(body.phone, body.sms);
+          // 存不进本机 = 下次打开要重登。照趣智校园那条：**如实说**，
+          // 但不把「已登录」这件事吞掉。
+          if (!wl.ok) {
+            return { ok: false, kind: 'save',
+                     error: '登录成功了，但凭据存不进本机（' + wl.why + '），下次打开要重新登录' };
+          }
+          return { ok: true, soft: wl.soft, save: wl.save };
+        }
+        if (path === '/api/wash/logout') return WashApi.logout();
+        if (path === '/api/wash/info') {
+          var wi = await WashApi.info();
+          return { ok: true, name: wi.name, phone: wi.phone, balance: wi.balance };
+        }
+        if (path === '/api/wash/scan') {
+          var ws = await WashApi.scan(body.raw);
+          return { ok: true, goodsId: ws.goodsId, categoryName: ws.categoryName,
+                   jumpAlipay: ws.jumpAlipay };
+        }
+        if (path === '/api/wash/goods') {
+          var wg = await WashApi.goods(body.goodsId);
+          return { ok: true, goods: wg };
+        }
+        if (path === '/api/wash/skus') {
+          var wk2 = await WashApi.skus(body.goodsId);
+          return { ok: true, items: wk2 };
+        }
+        if (path === '/api/wash/orders') {
+          var wo = await WashApi.orders(body.page);
+          return { ok: true, total: wo.total, page: wo.page, items: wo.items };
         }
         // ---------------- 慧生活798（直饮水） ----------------
         // 和 bridge.py 的 /api/water/* **一一对应**（路径、字段、错误形状都一样），
