@@ -146,7 +146,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 5;
+const APP_BETA_SEQ = 6;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -9059,7 +9059,11 @@ function cxPaintLogin() {
       CX.saved = true;
       CX.canRelink = true;    // 刚存下的账号+密码，下次过期能一键重连
       // 密码没存住要说出来 —— 静默失败的话，用户只会觉得「怎么又要输」
-      if (r.saved) toast('连上了，但密码没能存下来（' + r.saved + '），下次还要再输一次');
+      // 密码没存住要说出来 —— 静默失败的话，用户只会觉得「怎么又要输」。
+      // 但 `'soft'` 是存住了，别把它也算进这句话里（判据见 credSaved）。
+      const csv = credSaved({ saved: r.saved });
+      if (!csv.ok) toast('连上了，但密码没能存下来（' + csv.why + '），下次还要再输一次');
+      else if (csv.soft) toast('连上了（密码用的是备用加密方式存的）');
       renderMe();
       cxPaint();
       // 连上就直接查一次，省得用户再点一下
@@ -11148,6 +11152,8 @@ async function cxPoll() {
  *
  *  空串      → 存好了（网页版走 Windows DPAPI，APK 走 Android Keystore）
  *  'soft'    → 存好了，但用的是备用密钥（Keystore 不可用，退到 ANDROID_ID 派生）
+ *  'none'    → 这个壳里**压根没有**那个桥方法（老 APK / 网页版），
+ *              按「存好了」处理 —— 它说的是「没有这个能力」，不是「写失败了」
  *  'fail: x' → 没存上，x 是原因
  *  undefined → 这个数据层没有 remember 机制（老版本），按「存好了」处理，
  *              否则老服务配新界面会天天弹「密码没存住」
@@ -11165,6 +11171,10 @@ function credSaved(res) {
   const s = String(v);
   if (!s) return { ok: true, soft: false, why: '' };
   if (s === 'soft') return { ok: true, soft: true, why: '' };
+  // 'none' = 这个壳没有那个桥方法（见 /api/cx/login 里 cxSave 的注释），
+  // 不是写盘失败。以前没这一行，学习通在网页版/老 APK 上登录成功后会
+  // 弹「密码没能存下来（none）」—— 用户以为坏了，其实什么也没坏。
+  if (s === 'none') return { ok: true, soft: false, why: '' };
   return { ok: false, soft: false, why: s.replace(/^fail:\s*/, '') || '未知原因' };
 }
 
@@ -18636,7 +18646,10 @@ async function qzLogin() {
     if ($('qzSms')) $('qzSms').value = '';
     // 表单收起来 + 倒计时归零：不然后面那个「60s」会一直挂着
     qzCancelLogin();
-    toast('已登录趣智校园');
+    // `soft` = 凭据存住了，只是走的是备用加密方式（Keystore 用不了）。
+    // 不说明的话，万一以后 Keystore 恢复、用户反而觉得「这次好像不一样」。
+    toast(r.soft ? '已登录趣智校园（凭据用的是备用加密方式存的，下次打开仍然记得）'
+                 : '已登录趣智校园');
     // 🔴 两边都要重画：人可能站在账号管理页点的登录，也可能在功能页点
     //    「去登录」被送过来的。只刷一边的话，另一边还写着「还没登录」。
     qzStateAt = 0;
@@ -18702,9 +18715,13 @@ async function qzAddDevByMac(macIn) {
       toast((r && r.error) || '加不上，稍后再试', 4000);
       return;
     }
-    if (r.save && r.save !== 'none') {
+    // 🔴 判据走 credSaved（和 /api/login 那条路同一个入口）：
+    //    'soft' 是存住了，只有 'fail: …' 才算没存上。以前这里比的是
+    //    `r.save !== 'none'`，把 'soft' 也当成了没存住。
+    const dsv = credSaved({ saved: r.save });
+    if (!dsv.ok) {
       // 存不进本机 = 下次打开就没有这台，必须说出来。
-      toast('加上了，但设备列表存不进本机（' + r.save + '）', 4000);
+      toast('加上了，但设备列表存不进本机（' + dsv.why + '）', 4000);
     } else {
       toast('已添加' + (r.dev && r.dev.name ? '：' + r.dev.name : ''));
     }

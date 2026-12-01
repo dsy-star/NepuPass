@@ -276,7 +276,22 @@ public final class CredStore {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (ks.containsAlias(KEY_ALIAS)) {
-            return ((KeyStore.SecretKeyEntry) ks.getEntry(KEY_ALIAS, null)).getSecretKey();
+            try {
+                return ((KeyStore.SecretKeyEntry) ks.getEntry(KEY_ALIAS, null)).getSecretKey();
+            } catch (Throwable stale) {
+                /* 🔴 2026-12-01：条目在册、钥匙取不出来。
+                 *
+                 * 系统更新、恢复出厂、厂商 ROM 重置硬件保护密钥、或者指纹/锁屏
+                 * 口令变更让密钥失效之后，就会长期停在这个状态 —— 而
+                 * `containsAlias` 仍然是 true，所以下面的「重新生成」那一支
+                 * **永远走不到**。结果是这台机器每一次保存都掉进软密钥
+                 * （返回 'soft'），一辈子只有弱加密。
+                 *
+                 * 删掉这个坏别名再重建：老 k1 密文本来就已经解不开了
+                 * （loadPlain 会返回空串，界面显示「存着但解不开」，重登一次就好），
+                 * 而 s1 那层的密文只跟 ANDROID_ID + 盐有关，不受影响。 */
+                try { ks.deleteEntry(KEY_ALIAS); } catch (Throwable ignored) { }
+            }
         }
         KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
         kg.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,

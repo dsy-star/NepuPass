@@ -6517,6 +6517,26 @@
   /** 存。空串 = 成功，其余是原因（和 `saveWater` 同构）。
    *  🔴 `'none'` 有来历：0.23.0 就是 NativeBridge 漏了转发，登录成功却提示
    *     「存不进本机」。这次两边的对账已经在 check_bridge_methods 里。 */
+  /** 统一解读「存没存住」的返回值：'' / 'soft' / 'fail: xxx' / 'none'。
+   *  和 app.js 的 credSaved() **完全同构** —— 两边判据必须一致，
+   *  否则同一次保存会在两个界面上给出两种说法。
+   *
+   *    '' / 'none'  → ok（'none' = 这个壳里压根没这个方法，不是磁盘满了）
+   *    'soft'       → **ok**，只是 Keystore 用不了、退到了备用加密方式
+   *                   （见 CredStore.savePlain 第二层），凭据照样存住了
+   *    'fail: xxx'  → 没存上，xxx 是原因
+   *
+   *  🔴 2026-12-01 用户报「登录的存据不能保存，不只是趣智校园，其他登录也会
+   *     出现这个问题」，根因就是 /api/qzxy/login 把 'soft' 当成了失败。
+   *     同一个坑 0.26.3 在 wSave 上踩过一次（见上面那段注释），别再踩第三次。
+   */
+  function saveVerdict(why) {
+    var s = String(why == null ? '' : why);
+    if (!s || s === 'none') return { ok: true, soft: false, why: '', none: s === 'none' };
+    if (s === 'soft') return { ok: true, soft: true, why: '', none: false };
+    return { ok: false, soft: false, why: s.replace(/^fail:\s*/, '') || '未知原因', none: false };
+  }
+
   function qzSave(obj) {
     if (!(window.Android && typeof Android.saveQzxy === 'function')) return 'none';
     try { return String(Android.saveQzxy(JSON.stringify(obj)) || ''); }
@@ -6553,7 +6573,11 @@
                   + '先在官方「趣智校园」App 里登录一次再回来', 'biz');
     }
     var why = qzSave(st);
-    return { ok: true, soft: why !== '' && why !== 'none', save: why };
+    // `soft` 只答「是不是走了备用加密方式」这一件事。
+    // 以前写的是 `why !== '' && why !== 'none'`，把 'fail: …' 也标成了 soft ——
+    // 虽然调用方都先看 save 再看 soft，不会被带偏，但一个字段表示两件事，
+    // 早晚有人只读 soft 就下结论。判据统一在 saveVerdict / credSaved 里。
+    return { ok: true, soft: why === 'soft', save: why };
   }
 
   function qzInt(v) {
@@ -7055,18 +7079,25 @@
           var ql = body.password
             ? await QzxyApi.loginPwd(body.phone, body.password)
             : await QzxyApi.loginSms(body.phone, body.sms);
-          if (ql.save && ql.save !== '' && ql.save !== 'none') {
-            // 存失败要**报出来**，不能当成登录成功 —— 用户关掉 App 就得重登，
-            // 而屏幕上刚说了「登录成功」。
+          // 🔴 判据走 saveVerdict：'soft' 是**存好了**（备用加密方式），
+          //    不是失败。以前这里是 `ql.save !== 'none'`，把 'soft' 也当失败，
+          //    于是凭据明明在硬盘上，界面却说「存不进本机」。见 saveVerdict 注释。
+          var qsv = saveVerdict(ql.save);
+          if (!qsv.ok) {
+            // 真没存上必须**报出来**，不能当成登录成功 —— 用户关掉 App 就得
+            // 重登，而屏幕上刚说了「登录成功」。
             return { ok: false, error: '登录成功了，但凭据存不进本机（'
-                     + ql.save + '），下次打开要重新登录', kind: 'save' };
+                     + qsv.why + '），下次打开要重新登录', kind: 'save' };
           }
-          return { ok: true, soft: !!ql.soft };
+          return { ok: true, soft: qsv.soft };
         }
         if (path === '/api/qzxy/logout') return QzxyApi.logout();
         if (path === '/api/qzxy/dev-add') {
+          // 🔴 把 save 一起带回去：以前这里只回 dev，界面上那句
+          //    「加上了，但设备列表存不进本机」永远是死代码（r.save 恒为
+          //    undefined）。判据在 app.js 侧走 credSaved，不在这里下结论。
           var qa = await QzxyApi.addDevice(body.mac);
-          return { ok: true, dev: qa.dev };
+          return { ok: true, dev: qa.dev, save: qa.save };
         }
         if (path === '/api/qzxy/dev-del') {
           return QzxyApi.removeDevice(body.mac);
