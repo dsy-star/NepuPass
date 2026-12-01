@@ -190,7 +190,7 @@ public final class NepuLogin {
                     return;
                 }
                 captchaId = id;
-                readCaptcha();
+                readCaptcha(true);
             }
         });
     }
@@ -218,8 +218,11 @@ public final class NepuLogin {
                 armSubmitWindow();
                 // 把上次可能残留的验证码提示清掉，免得读到上一次的
                 web.evaluateJavascript("(function(){try{window.__nepuLoginNote='';}catch(e){}})()", null);
+                // 上一次失败留下的 Modal 遮罩会让下面这次点击落在遮罩上，
+                // 请求发不出去却又不报错 —— 用户只会看到「点了没反应」。
+                web.evaluateJavascript("(function(){" + JS_DISMISS + "})()", null);
                 web.evaluateJavascript(
-                        "(function(u,p,c){" + JS_FILL + "})(" +
+                        "(" + JS_FILL + ")("+
                                 JSONObject.quote(user.trim()) + "," +
                                 JSONObject.quote(pass) + "," +
                                 JSONObject.quote(code.trim()) + ")",
@@ -453,7 +456,7 @@ public final class NepuLogin {
             // 300ms 是实测值：再短会读到空 img。
             main.postDelayed(new Runnable() {
                 @Override public void run() {
-                    if (stage == STAGE_CAS) readCaptcha();
+                    if (stage == STAGE_CAS) readCaptcha(false);
                 }
             }, 300L);
             // 从 sign_in 落到 CAS 不算「提交成功」；只有 submitId 在等的时候才算。
@@ -610,10 +613,102 @@ public final class NepuLogin {
         }
     }
 
-    private void readCaptcha() {
+    /**
+     * 读验证码。
+     *
+     * refresh=true 时先点一下图 —— 实测验证码的父节点 `div.index-captcha-*`
+     * 带 onclick，点它服务端才发新图（790B → 1098B）。以前这里只读不点，
+     * 所以「看不清？换一张」和失败后自动换图拿到的都是**同一张老图**，
+     * 而服务端那边验证码早已因上次提交失效，怎么填都是错的。
+     *
+     * 顺带在点图之前先关一次弹窗：失败后遮罩盖住整页时，点图同样点不动。
+     */
+    private void readCaptcha(boolean refresh) {
         if (web == null) return;
-        web.evaluateJavascript("(function(){" + JS_CAPTCHA + "})()", null);
+        if (!refresh) {
+            web.evaluateJavascript("(function(){" + JS_CAPTCHA + "})()", null);
+            return;
+        }
+        web.evaluateJavascript("(function(){" + JS_DISMISS + "})()", null);
+        main.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (web == null) return;
+                web.evaluateJavascript("(function(){" + JS_CAP_CLICK + "})()", null);
+                // 点击是同步的、图是异步换的，隔 900ms 再读（实测 1.6s 内换完）。
+                main.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (web == null) return;
+                        web.evaluateJavascript("(function(){" + JS_CAPTCHA + "})()", null);
+                    }
+                }, 900L);
+            }
+        }, 260L);
     }
+
+    /**
+     * 关掉 CAS 的失败弹窗。
+     *
+     * 2026-12-01 实测：登录失败时统一认证弹的是 antd Modal（「登录失败 / 验证码错误
+     * / 知道了」），它带一层 .ant-modal-wrap 全屏遮罩。遮罩盖住登录按钮时，
+     * el.click() 的落点变成遮罩，请求根本发不出去 —— 用户看到的就是「点了没反应，
+     * 等半分钟又让我输验证码，输完还是没反应」。
+     *
+     * 先点「知道了」；点不到就直接把遮罩节点摘了（等效点关闭），并把 body 上
+     * 残留的 ant-modal-open / ant-scrolling-effect 清掉，否则页面整体还滚不动。
+     */
+    private static final String JS_DISMISS =
+            "var n=0;" +
+            "try{" +
+            "  var bs=[].slice.call(document.querySelectorAll(" +
+            "'.ant-modal button,.ant-modal-confirm-btns button,.ant-modal-footer button'));" +
+            "  for(var i=0;i<bs.length;i++){" +
+            "    var tx=(bs[i].textContent||'').replace(/[\\s\\u00a0]+/g,'');" +
+            "    if(tx.indexOf('知道了')>=0||tx.indexOf('确定')>=0||tx.indexOf('关闭')>=0||tx==='OK'){" +
+            "      try{bs[i].click();}catch(e){} n++;" +
+            "    }" +
+            "  }" +
+            "}catch(e){}" +
+            "try{" +
+            "  var ws=[].slice.call(document.querySelectorAll('.ant-modal-wrap,.ant-modal-mask'));" +
+            "  for(var j=0;j<ws.length;j++){" +
+            "    var el=ws[j];" +
+            "    if(el&&el.parentNode){el.parentNode.removeChild(el); n++;}" +
+            "  }" +
+            "  document.body.style.overflow='';" +
+            "  document.body.style.paddingRight='';" +
+            "  var rb=function(s){return (s||'').replace(/\\s+/g,' ')" +
+            "      .replace(/\\bant-modal-open\\b/g,'')" +
+            "      .replace(/\\bant-scrolling-effect\\b/g,'').replace(/^ | $/g,'');};" +
+            "  document.body.className=rb(document.body.className);" +
+            "  document.documentElement.className=rb(document.documentElement.className);" +
+            "}catch(e){}" +
+            "return n;";
+
+    /**
+     * 点一下验证码，让它换新的。
+     *
+     * 挑图的口径和 JS_CAPTCHA 一致（data:image 开头），但尺寸上收窄：
+     * 验证码实测是 100×25 的自然尺寸，学校 logo 那类图要么是外链、要么尺寸差得远。
+     * 祖辈里带 onclick 的那格才是「换一张」的真身（实测 div.index-captcha-*）。
+     */
+    private static final String JS_CAP_CLICK =
+            "var imgs=[].slice.call(document.querySelectorAll('img'));" +
+            "for(var i=0;i<imgs.length;i++){" +
+            "  var el=imgs[i];" +
+            "  var s=(el.currentSrc||el.src||'').trim();" +
+            "  if(s.indexOf('data:image')!==0)continue;" +
+            "  var w=el.naturalWidth||0,h=el.naturalHeight||0;" +
+            "  if(w<60||w>400||h<12||h>80)continue;" +
+            "  var p=el;" +
+            "  for(var k=0;k<3&&p;k++){" +
+            "    if(p.onclick||(p.getAttribute&&p.getAttribute('onclick'))){p.click();return 'ok:p'+k;}" +
+            "    if(p.tagName==='DIV'&&p.className&&(p.className+'').indexOf('captcha')>=0){p.click();return 'ok:c'+k;}" +
+            "    p=p.parentNode;" +
+            "  }" +
+            "  el.click();" +
+            "  return 'ok:img';" +
+            "}" +
+            "return 'none';";
 
     /**
      * 页面那边把验证码图片读出来之后，从这里回到网页。
