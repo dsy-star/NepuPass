@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 5;
+const APP_BETA_SEQ = 6;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -18665,6 +18665,9 @@ const WASH_UI = {
   paying: '',               // 刚下单跳出去的订单号；回前台靠它决定要不要刷订单
   orders: [],
   orderAt: 0,
+  // 最近一次拿到的原始支付串（2026-12-02）。真机里支付宝报「交易异常」时，
+  // 光看界面判断不了是编码错了还是串被截断了 —— 得把原串拿到手才说得清。
+  payRaw: '',
 };
 
 function washNum(v) {
@@ -19272,6 +19275,7 @@ async function washPay() {
         p = null;
       }
       if (p && p.kind === 'auth') { washExpire(); return; }
+      if (p && p.param) WASH_UI.payRaw = String(p.param);
       if (p && p.ok && p.payUrl) { url = p.payUrl; break; }
       if (p && !p.ok) lastErr = p.error || lastErr;
     }
@@ -19291,9 +19295,11 @@ async function washPay() {
           (wiped2 ? '这笔单已经取消了，装好支付宝再来。'
                   : '这笔单没取掉，去官方 App 里能取消。'),
           true);
+        washPayRawHint();
         return;
       }
       toast('跳到支付宝了，付完回来会自动刷新订单', 2600);
+      washPayRawHint();
       return;
     }
 
@@ -19329,6 +19335,27 @@ async function washPay() {
       const k2 = washCurSku();
       btn.textContent = k2 ? ('去支付 ' + washMoney(k2.price)) : btnText;
     }
+  }
+}
+
+/** 付过一次之后，在说明那行后面挂一个「复制支付串」。
+ *
+ *  为什么需要这个（2026-12-02 真机）：支付宝能起来、也认出了是一笔单，但它判
+ *  「订单交易异常」把交易中断了。这种情况界面这边什么错都收不到 —— 支付宝不回调、
+ *  服务端也不报错。是编码错了、串被截断了、还是串本来就是另一种支付方式的，
+ *  只能看原串。把它做成一次点击，比让人截图强。
+ */
+function washPayRawHint() {
+  const el = $('washPayNote');
+  if (!el) return;
+  if (!WASH_UI.payRaw) return;
+  el.innerHTML = '<button type="button" class="pwdlost" id="washPayCopy" ' +
+                 'style="padding:2px 0">支付宝说交易异常？点这里复制支付串</button>';
+  const b = $('washPayCopy');
+  if (b) {
+    b.addEventListener('click', () => {
+      toast(wtCopy(WASH_UI.payRaw) ? '支付串已复制，发我看看' : '复制不了，先在别处粘贴试试', 2600);
+    });
   }
 }
 

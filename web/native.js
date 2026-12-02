@@ -7192,6 +7192,19 @@
     // 支付宝 app 支付串一定带 `app_id=`（`app_id=…&method=alipay.trade.app.pay&…&sign=…`）。
     // 不带就别硬拼 —— 拼出去也只会让支付宝什么都不做。
     if (raw.indexOf('app_id=') < 0) return '';
+    // 🔴 2026-12-02 第二次修：**不是所有订单串都该塞进 orderSuffix**。
+    //   `appId=20000125` 那个容器只认 **APP 支付**（method=alipay.trade.app.pay）的串。
+    //   服务端要是给的是手机网站支付（alipay.trade.wap.pay）或电脑网站支付
+    //   （alipay.trade.page.pay）的串，塞进去支付宝会当成一笔对不上的交易，
+    //   用户看到的就是「交易中断 / 订单交易异常」那一页（2026-12-02 真机截图）。
+    //   这两种有标准走法：订单串本身就是 query，拼到网关地址上由支付宝自己拉起。
+    if (raw.indexOf('method=alipay.trade.wap.pay') >= 0
+        || raw.indexOf('method=alipay.trade.page.pay') >= 0) {
+      return 'https://openapi.alipay.com/gateway.do?' + raw;
+    }
+    // 编码方式照 pangguai-ios `Crypto.formEncode(raw)`：**always** 编一次。
+    //   支付宝把 orderSuffix 解一次码拿到订单串，所以这里编码一次正好；
+    //   不要试着「猜它是不是已经编过」——猜错一边都是签不过。
     return 'alipays://platformapi/startapp?appId=20000125&orderSuffix=' + encodeURIComponent(raw);
   }
 
@@ -7776,7 +7789,10 @@
         }
         if (path === '/api/wash/prepay') {
           var wpay = await WashApi.prepay(body.orderNo, body.payType);
+          // param 原样回给界面（2026-12-02）：支付宝报「交易异常」时，只有原串
+          //   能说明问题 —— 界面把它做成一句「点这里复制支付串」。
           return { ok: true, orderNo: wpay.orderNo, payUrl: washAlipayUrl(wpay.param),
+                   param: String(wpay.param || ''),
                    hasParam: !!wpay.param, payType: wpay.payType,
                    exist: wpay.exist, gateway: wpay.gateway, payTypeList: wpay.payTypeList };
         }
