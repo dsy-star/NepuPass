@@ -7265,6 +7265,8 @@
       if (!id) throw washErr('这台机器没认出来，可能还没绑定商家', 'biz');
       return {
         goodsId: id,
+        // 2026-12-02：问「这台机器开了哪些支付渠道」要 shopId
+        shopId: intOrNull(o.shopId),
         categoryName: String(o.categoryName || ''),
         // 这两个字段官方客户端一次都没读过。留着只为在界面上如实说一句
         // 「这台机器官方是走支付宝里的」，**别拿去判能不能付**。
@@ -7286,12 +7288,14 @@
         orgName: String(o.orgName || ''),
         brandName: String(o.brandName || ''),
         serviceTelephone: String(o.serviceTelephone || ''),
-        // 🔴 下单要用的三样（2026-12-02 接支付宝跳转）。
+        // 下单要用的三样（2026-12-02 接支付宝跳转）。
         //    `orgId` 进 trade/create 的 promotions；
-        //    `payTypes` 是这台机器**开了哪些支付渠道**的数字数组 —— 里面有
-        //    13 或 15 才谈得上跳支付宝。没开就别先下单：留下一笔「未支付订单」
-        //    比不下单更糟，它在官方 App 里会一直挂着。
-        //    `categoryCode` 顺手留着，渠道类接口都认它。
+        //    `categoryCode` 渠道类接口都认它。
+        //  🔴 `payTypes` **不是**「开了哪些支付渠道」的表，别拿它判能不能付。
+        //     2026-12-02 一开始就是这么判的，结果官方 App 能付的机器在我们这儿
+        //     被拦成「没开支付宝渠道」。真正的渠道表是
+        //     `pay/ticket/getAvailablePayTypeList`（见 channels()）。
+        //     这个字段留着只当展示用。
         orgId: intOrNull(o.orgId),
         categoryCode: String(o.categoryCode || ''),
         payTypes: Array.isArray(o.payTypes)
@@ -7390,22 +7394,66 @@
      *     所以空 prepayParam 单独判成一种错（kind 'paytype'），界面要能说
      *     「订单建了但这台机器没开支付宝，去官方 App 或支付宝扫码付」。
      */
-    prepay: async function (orderNo) {
+    prepay: async function (orderNo, payType) {
       var st = washLoad();
       if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
       var no = String(orderNo || '');
       if (!no) throw washErr('没有订单号', 'input');
-      var d = await washReq('pay/unify/prePay', { orderNo: no, payType: 13 }, st.token);
+      var pt = intOrNull(payType);
+      if (pt == null) pt = 13;
+      var d = await washReq('pay/unify/prePay', { orderNo: no, payType: pt }, st.token);
       var o = (d && typeof d === 'object') ? d : {};
       var param = String(o.prepayParam || '');
       var list = Array.isArray(o.payTypeList)
         ? o.payTypeList.map(intOrNull).filter(function (x) { return x != null; })
         : [];
-      if (!param) throw washErr('这台机器没开支付宝渠道', 'paytype', 13);
+      // 🔴 空 prepayParam **不抛异常**（2026-12-02 改）。
+      //    渠道没开通时服务端回 code=0 + 空串 + payTypeList —— 那是「这个渠道不行」，
+      //    不是「这个接口坏了」。由界面决定：换个 payType 再试一次，或者问清渠道、
+      //    把这笔单取消掉。抛异常会让调用方没法知道「其实还有 payTypeList 可以看」。
       return {
         orderNo: no, param: param, exist: !!o.exist,
-        gateway: String(o.gateway || ''), payTypeList: list,
+        gateway: String(o.gateway || ''), payTypeList: list, payType: pt,
       };
+    },
+
+    /** 这台机器到底开了哪些支付渠道（`pay/ticket/getAvailablePayTypeList`）。
+     *
+     *  参数照 pangguai-ios：goodsId / shopId / orgId / imei / categoryCode。
+     *  `shopId` 来自扫码那一步（`goods/scan/v2` 的 `shopId`），拿不到就传空，
+     *  服务端认不认是它的事 —— 这是**查询**，问不到也不影响下单。
+     */
+    channels: async function (goodsId, shopId, orgId, categoryCode) {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var gid = intOrNull(goodsId);
+      if (!gid) throw washErr('设备编号不对', 'input');
+      var d = await washReq('pay/ticket/getAvailablePayTypeList', {
+        goodsId: String(gid),
+        shopId: String(intOrNull(shopId) == null ? '' : intOrNull(shopId)),
+        orgId: String(intOrNull(orgId) == null ? '' : intOrNull(orgId)),
+        imei: '',
+        categoryCode: String(categoryCode || '001'),
+      }, st.token);
+      var o = (d && typeof d === 'object') ? d : {};
+      var list = Array.isArray(o.payTypeList)
+        ? o.payTypeList.map(intOrNull).filter(function (x) { return x != null; })
+        : (Array.isArray(d) ? d.map(intOrNull).filter(function (x) { return x != null; }) : []);
+      return { payTypeList: list };
+    },
+
+    /** 取消一笔没付出去的单（`/order/cancel`，参数是 `orderId`）。
+     *
+     *  🔴 只在「订单建好了但支付串拿不到」时用。不收掉它，那笔单会在官方 App
+     *     的订单列表里一直挂成「待支付」，用户还得自己去取消。
+     */
+    cancel: async function (orderId) {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var oid = String(orderId || '');
+      if (!oid) throw washErr('没有订单号', 'input');
+      await washReq('order/cancel', { orderId: oid }, st.token);
+      return { ok: true };
     },
 
     /** 店铺余额 —— 官方 App「我的」页里那一格叫**小票**（2026-12-01 用户截图确认）。
@@ -7708,9 +7756,18 @@
           return { ok: true, orderNo: wtd.orderNo, tradeNo: wtd.tradeNo };
         }
         if (path === '/api/wash/prepay') {
-          var wpay = await WashApi.prepay(body.orderNo);
+          var wpay = await WashApi.prepay(body.orderNo, body.payType);
           return { ok: true, orderNo: wpay.orderNo, payUrl: washAlipayUrl(wpay.param),
+                   hasParam: !!wpay.param, payType: wpay.payType,
                    exist: wpay.exist, gateway: wpay.gateway, payTypeList: wpay.payTypeList };
+        }
+        if (path === '/api/wash/channels') {
+          var wch = await WashApi.channels(body.goodsId, body.shopId, body.orgId, body.categoryCode);
+          return { ok: true, payTypeList: wch.payTypeList };
+        }
+        if (path === '/api/wash/cancel') {
+          await WashApi.cancel(body.orderId);
+          return { ok: true };
         }
         if (path === '/api/wash/shopbal') {
           var wsb = await WashApi.shopBalances();

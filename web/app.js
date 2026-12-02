@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 3;
+const APP_BETA_SEQ = 4;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -19154,6 +19154,8 @@ async function washScan(raw) {
     }
     const g = await api('/api/wash/goods', { goodsId: r.goodsId });
     const info = (g && g.ok && g.goods) ? g.goods : { goodsId: r.goodsId };
+    // shopId 只有扫码那一步会给；问「开了哪些支付渠道」要用它。
+    if (info.shopId == null && r.shopId != null) info.shopId = r.shopId;
     WASH_UI.goods = info;
     let skus = [];
     try {
@@ -19180,30 +19182,21 @@ async function washScan(raw) {
  *     `oldPromotionId:"3482"`，没有真正的券列表接口，做了也只能显示「暂无可用」。
  *
  *  🔴 下单是真花钱、真启动机器的动作，所以：
- *     1. 先看这台机器开没开支付宝渠道（`goods/normal/details` 的 `payTypes`），
- *        没开就**不下单** —— 留下一笔「未支付订单」比不下单更糟，
- *        它在官方 App 里会一直挂着，还要人去取消。
+ *     1. **不预先判渠道**（2026-12-02 改）。一开始我拿 `goods/normal/details`
+ *        的 `payTypes` 当「开了哪些支付渠道」，官方 App 能付的机器在我们这儿
+ *        被拦成「没开支付宝渠道」—— 那个字段不是渠道表。改成直接下单去试，
+ *        拿不到支付串再问 `pay/ticket/getAvailablePayTypeList` 说真话。
  *     2. 下单前必须确认机门已关（官方那一屏就是这个意思）。
  *     3. 跳出去之后不谎报「已支付」：回来只刷订单，钱付没付看订单状态。
+ *     4. **订单建了却走不下去，一定把它取消掉** —— 留一笔「待支付」在官方
+ *        App 的订单列表里挂着，用户还得自己去取消，这是把问题推给人。
  */
-
-/** 支付宝渠道：13 是标准值，15 在 iOS 那边也当支付宝（见 payTitle）。 */
-function washAlipayOpen(g) {
-  const list = (g && Array.isArray(g.payTypes)) ? g.payTypes : [];
-  return list.indexOf(13) >= 0 || list.indexOf(15) >= 0;
-}
 
 async function washPay() {
   if (WASH_UI.busy) return;
   const g = WASH_UI.goods;
   const k = washCurSku();
   if (!g || !k) { washScanTip('先点一行选个套餐', false); return; }
-
-  // 渠道没开就别往下走（这一步不联网，判的是详情接口已经回的数字数组）。
-  if (g.payTypes && g.payTypes.length && !washAlipayOpen(g)) {
-    washScanTip('这台机器没开支付宝渠道，付不了。要洗请用官方 App 或支付宝扫码。', true);
-    return;
-  }
 
   const nm = g.name || ('设备 ' + g.goodsId);
   // 官方那一屏：「请放入衣物，确认机门已关闭 / 支付成功后，将自动开始洗涤」。
@@ -19216,6 +19209,9 @@ async function washPay() {
 
   WASH_UI.busy = true;
   const btn = $('washPayBtn');
+  // 🔴 只记「忙之前长什么样」不够：下单这几秒里 washPaintGoods() 可能被别的
+  //    路径重画（扫到新机器、刷新余额），恢复时按那句旧文案写回去就会把
+  //    新套餐的价格写回旧的。忙完一律按当前选中的套餐现算。
   const btnText = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '正在下单…'; }
   try {
@@ -19226,35 +19222,83 @@ async function washPay() {
       washScanTip('下单没成：' + ((t && t.error) || '不知道哪里错了'), true);
       return;
     }
-    // 订单已经建好了。这一步再失败，那笔单会挂着 —— 必须把订单号说出口，
-    // 让人能去官方 App 里找到它、取消它。
-    WASH_UI.paying = String(t.orderNo || '');
-    const p = await api('/api/wash/prepay', { orderNo: t.orderNo });
-    if (!p || !p.ok) {
+    const orderNo = String(t.orderNo || '');
+    WASH_UI.paying = orderNo;
+
+    // 支付宝在服务端有两个编号：13 是标准值，15 在 iOS 那边也当支付宝。
+    // 官方两台客户端都没写「该用哪个」—— 问不到就两个都试。
+    let url = '';
+    let lastErr = '';
+    let tried = [];
+    const types = [13, 15];
+    for (let i = 0; i < types.length; i++) {
+      const pt = types[i];
+      tried.push(pt);
+      let p = null;
+      try {
+        p = await api('/api/wash/prepay', { orderNo: orderNo, payType: pt });
+      } catch (e) {
+        lastErr = (e && e.message) || String(e);
+        p = null;
+      }
       if (p && p.kind === 'auth') { washExpire(); return; }
-      const why = (p && p.error) || '没给支付串';
-      washScanTip('订单下了（' + WASH_UI.paying + '）但没能拉起支付：' + why +
-                  '。这单在官方 App 或支付宝里能继续付，也能取消。', true);
+      if (p && p.ok && p.payUrl) { url = p.payUrl; break; }
+      if (p && !p.ok) lastErr = p.error || lastErr;
+    }
+
+    if (url) {
+      if (!openExternal(url)) {
+        // 十有八九是没装支付宝（ActivityNotFoundException）。
+        washScanTip('订单下了（' + orderNo + '），但打不开支付宝 —— ' +
+                    '这台手机可能没装。装好再来，或去官方 App / 支付宝扫码付。', true);
+        return;
+      }
+      toast('跳到支付宝了，付完回来会自动刷新订单', 2600);
       return;
     }
-    if (!p.payUrl) {
-      washScanTip('订单下了（' + WASH_UI.paying + '）但支付串是空的，' +
-                  '去官方 App 或支付宝里付这一单。', true);
-      return;
-    }
-    if (!openExternal(p.payUrl)) {
-      // 十有八九是没装支付宝（ActivityNotFoundException）。
-      washScanTip('订单下了（' + WASH_UI.paying + '），但打不开支付宝 —— ' +
-                  '这台手机可能没装。装好再来，或去官方 App / 支付宝扫码付。', true);
-      return;
-    }
-    toast('跳到支付宝了，付完回来会自动刷新订单', 2600);
+
+    // 两个支付宝编号都拿不到支付串。这时候**必须**把这笔单收掉：
+    // 否则它会在官方 App 的订单列表里挂成「待支付」，还得人去取消。
+    let chan = '';
+    try {
+      const c = await api('/api/wash/channels', {
+        goodsId: g.goodsId, shopId: g.shopId, orgId: g.orgId, categoryCode: g.categoryCode,
+      });
+      if (c && c.ok && Array.isArray(c.payTypeList) && c.payTypeList.length) {
+        chan = c.payTypeList.map((x) => washPayName(x)).join('、');
+      }
+    } catch (e) { /* 问不到渠道不影响下面的话 */ }
+    let wiped = false;
+    try {
+      const r = await api('/api/wash/cancel', { orderId: orderNo });
+      wiped = !!(r && r.ok);
+    } catch (e) { /* 取消失败就明说，别假装取消了 */ }
+
+    let msg = '这台机器没能拉起支付宝';
+    if (chan) msg += '（它开的支付方式：' + chan + '）';
+    else if (lastErr) msg += '：' + lastErr;
+    msg += wiped ? '。刚建的那笔单已经取消了，换台机器或去官方 App 看看。'
+                 : '。刚建的那笔单（' + orderNo + '）没取掉，去官方 App 里能取消。';
+    washScanTip(msg, true);
   } catch (e) {
     washScanTip('没走通：' + ((e && e.message) || e), true);
   } finally {
     WASH_UI.busy = false;
-    if (btn) { btn.disabled = false; btn.textContent = btnText; }
+    if (btn) {
+      btn.disabled = false;
+      const k2 = washCurSku();
+      btn.textContent = k2 ? ('去支付 ' + washMoney(k2.price)) : btnText;
+    }
   }
+}
+
+/** 支付渠道编号 → 人话。只翻确定认识的，其余原样带号（别瞎猜）。 */
+function washPayName(n) {
+  const v = Number(n);
+  if (v === 2) return '账号余额';
+  if (v === 13 || v === 15) return '支付宝';
+  if (v === 31 || v === 32) return '微信';
+  return '渠道 ' + v;
 }
 
 async function washScanStart() {
