@@ -17,6 +17,11 @@ __pycache__/
 *.keystore
 *.jks
 
+# 支付宝 SDK jar（2026-12-02 放在 android/lib/ 备用）。
+# 当前发版走的是跳胖乖支付宝小程序，没有 Java 代码引用它，build_apk.py 也不会打包它。
+# 留着别误提交；真要接回 SDK 支付时再让它进仓库。
+android/lib/
+
 # 本机临时文件
 *.log
 .DS_Store

@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 6;
+const APP_BETA_SEQ = 7;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -18648,6 +18648,26 @@ function qzMaybeRender() {
  *    界面上必须说清楚，不许让人以为点了能洗衣服。
  */
 
+/** 胖乖生活的支付宝小程序 appId（2026-12-02 从官方分享码里解出来的）。
+ *
+ *  🔴 为什么不是 20000125：那个是「手机网站支付」的容器 id，只认 wap 串。
+ *     这个是胖乖自己的小程序，跳进去以后小程序拿我们建的订单去收款，
+ *     支付宝那边认的是小程序主体，不会判「订单交易异常」。
+ */
+const WASH_MINI_APPID = '2018072460764274';
+/** 小程序里的订单列表页。取自同一条分享码，是官方真实存在的路径。 */
+const WASH_MINI_PAGE = 'pages/order/orderList/orderList';
+
+/** 拼一条跳小程序的 scheme。
+ *
+ *  为什么带 page：不带就落小程序首页，用户还得自己翻到订单 —— 那就跟
+ *  让他去官方 App 没区别了。这条路径是官方分享码里带的，一定存在。
+ */
+function washMiniUrl() {
+  return 'alipays://platformapi/startapp?appId=' + WASH_MINI_APPID +
+         '&page=' + encodeURIComponent(WASH_MINI_PAGE);
+}
+
 const WASH_UI = {
   busy: false,
   cd: 0, timer: 0,          // 发码倒计时
@@ -18667,7 +18687,6 @@ const WASH_UI = {
   orderAt: 0,
   // 最近一次拿到的原始支付串（2026-12-02）。真机里支付宝报「交易异常」时，
   // 光看界面判断不了是编码错了还是串被截断了 —— 得把原串拿到手才说得清。
-  payRaw: '',
 };
 
 function washNum(v) {
@@ -19258,74 +19277,33 @@ async function washPay() {
     const orderNo = String(t.orderNo || '');
     WASH_UI.paying = orderNo;
 
-    // 支付宝在服务端有两个编号：13 是标准值，15 在 iOS 那边也当支付宝。
-    // 官方两台客户端都没写「该用哪个」—— 问不到就两个都试。
-    let url = '';
-    let lastErr = '';
-    let tried = [];
-    const types = [13, 15];
-    for (let i = 0; i < types.length; i++) {
-      const pt = types[i];
-      tried.push(pt);
-      let p = null;
+    // 🔴 2026-12-02 换路：不再自己拼支付宝 App 支付串。
+    //
+    //   先前走的是「prepay 拿 orderStr → alipays://…appId=20000125&orderSuffix=」，
+    //   真机上支付宝弹「订单交易异常 / 已暂停当前交易」。原因是那种串属于
+    //   商户自己的 app_id（2018031202359867），必须由官方 SDK 的 PayTask 发出
+    //   （它会补 schemePaySession 与 packageName）；塞进 20000125 那个网页容器里，
+    //   支付宝校验不过就直接中断。
+    //
+    //   现在改跳胖乖自己的支付宝小程序：订单已经建好了，小程序里能看见它，
+    //   在里面选「支付宝」付款——小票也在那一步抵扣。我们不再碰支付串。
+    const payUrl = washMiniUrl();
+    const why = openExternalWhy(payUrl);
+    if (why) {
+      let wiped2 = false;
       try {
-        p = await api('/api/wash/prepay', { orderNo: orderNo, payType: pt });
-      } catch (e) {
-        lastErr = (e && e.message) || String(e);
-        p = null;
-      }
-      if (p && p.kind === 'auth') { washExpire(); return; }
-      if (p && p.param) WASH_UI.payRaw = String(p.param);
-      if (p && p.ok && p.payUrl) { url = p.payUrl; break; }
-      if (p && !p.ok) lastErr = p.error || lastErr;
-    }
-
-    if (url) {
-      // 🔴 2026-12-02：这里原来用 openExternal（布尔），跳不出去也报「成功」。
-      //   现在拿原因：跳不出去就把订单收掉，并把话说明白。
-      const why = openExternalWhy(url);
-      if (why) {
-        let wiped2 = false;
-        try {
-          const rr = await api('/api/wash/cancel', { orderId: orderNo });
-          wiped2 = !!(rr && rr.ok);
-        } catch (e) { /* 取消失败下面会说 */ }
-        washScanTip(
-          '订单下了（' + orderNo + '），但没跳进支付宝：' + why + '。' +
-          (wiped2 ? '这笔单已经取消了，装好支付宝再来。'
-                  : '这笔单没取掉，去官方 App 里能取消。'),
-          true);
-        washPayRawHint();
-        return;
-      }
-      toast('跳到支付宝了，付完回来会自动刷新订单', 2600);
-      washPayRawHint();
+        const rr = await api('/api/wash/cancel', { orderId: orderNo });
+        wiped2 = !!(rr && rr.ok);
+      } catch (e) { /* 取消失败下面会说 */ }
+      washScanTip(
+        '订单下了（' + orderNo + '），但没能跳到支付宝：' + why + '。' +
+        (wiped2 ? '这笔单已经取消了，装好支付宝再来。'
+                : '这笔单没取掉，去官方 App 里能取消。'),
+        true);
       return;
     }
-
-    // 两个支付宝编号都拿不到支付串。这时候**必须**把这笔单收掉：
-    // 否则它会在官方 App 的订单列表里挂成「待支付」，还得人去取消。
-    let chan = '';
-    try {
-      const c = await api('/api/wash/channels', {
-        goodsId: g.goodsId, shopId: g.shopId, orgId: g.orgId, categoryCode: g.categoryCode,
-      });
-      if (c && c.ok && Array.isArray(c.payTypeList) && c.payTypeList.length) {
-        chan = c.payTypeList.map((x) => washPayName(x)).join('、');
-      }
-    } catch (e) { /* 问不到渠道不影响下面的话 */ }
-    let wiped = false;
-    try {
-      const r = await api('/api/wash/cancel', { orderId: orderNo });
-      wiped = !!(r && r.ok);
-    } catch (e) { /* 取消失败就明说，别假装取消了 */ }
-
-    let msg = '这台机器没能拉起支付宝';
-    if (chan) msg += '（它开的支付方式：' + chan + '）';
-    else if (lastErr) msg += '：' + lastErr;
-    msg += wiped ? '。刚建的那笔单已经取消了，换台机器或去官方 App 看看。'
-                 : '。刚建的那笔单（' + orderNo + '）没取掉，去官方 App 里能取消。';
-    washScanTip(msg, true);
+    toast('跳到支付宝了，在小程序里付完再回来', 2600);
+    return;
   } catch (e) {
     washScanTip('没走通：' + ((e && e.message) || e), true);
   } finally {
@@ -19336,36 +19314,6 @@ async function washPay() {
       btn.textContent = k2 ? ('去支付 ' + washMoney(k2.price)) : btnText;
     }
   }
-}
-
-/** 付过一次之后，在说明那行后面挂一个「复制支付串」。
- *
- *  为什么需要这个（2026-12-02 真机）：支付宝能起来、也认出了是一笔单，但它判
- *  「订单交易异常」把交易中断了。这种情况界面这边什么错都收不到 —— 支付宝不回调、
- *  服务端也不报错。是编码错了、串被截断了、还是串本来就是另一种支付方式的，
- *  只能看原串。把它做成一次点击，比让人截图强。
- */
-function washPayRawHint() {
-  const el = $('washPayNote');
-  if (!el) return;
-  if (!WASH_UI.payRaw) return;
-  el.innerHTML = '<button type="button" class="pwdlost" id="washPayCopy" ' +
-                 'style="padding:2px 0">支付宝说交易异常？点这里复制支付串</button>';
-  const b = $('washPayCopy');
-  if (b) {
-    b.addEventListener('click', () => {
-      toast(wtCopy(WASH_UI.payRaw) ? '支付串已复制，发我看看' : '复制不了，先在别处粘贴试试', 2600);
-    });
-  }
-}
-
-/** 支付渠道编号 → 人话。只翻确定认识的，其余原样带号（别瞎猜）。 */
-function washPayName(n) {
-  const v = Number(n);
-  if (v === 2) return '账号余额';
-  if (v === 13 || v === 15) return '支付宝';
-  if (v === 31 || v === 32) return '微信';
-  return '渠道 ' + v;
 }
 
 async function washScanStart() {
