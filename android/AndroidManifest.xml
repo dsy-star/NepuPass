@@ -223,6 +223,18 @@
             </intent-filter>
         </receiver>
 
+        <!-- ===== 洗衣机倒计时到点（2026-12-02）=====
+             和 RemindReceiver 同一个道理：PendingIntent 以我们自己身份发出，
+             所以 exported="false" 也收得到；别的应用发不进来，否则谁都能
+             替你弹一条「衣服洗好了」。 -->
+        <receiver
+            android:name=".WashAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.nepu.dongyoutong.WASH_ALARM" />
+            </intent-filter>
+        </receiver>
+
         <!-- ===== 提醒：重启后重排 =====
              🔴 必须 exported="true"：开机广播是系统发的，收不到就等于
                 重启一次手机之后所有提醒静默消失。

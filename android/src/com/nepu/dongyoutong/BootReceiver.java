@@ -35,6 +35,12 @@ public class BootReceiver extends BroadcastReceiver {
         } catch (Throwable ignored) {
             // 重排失败不该在开机时弹一个「应用已停止」。用户下次打开应用再说。
         }
+        // 洗衣机那一条也是闹钟，关机一样没了（2026-12-02）。
+        // 不重排的话：晚上下单洗衣服、手机关机放包里，早上开机它就永远不会提醒了。
+        try {
+            WashAlarm.rearm(c);
+        } catch (Throwable ignored) {
+        }
         // 后台自动检查的闹钟同样是「关机就没了」的（0.50.0 v5）。
         // 不重排的话，用户重启一次手机，自动检查就静悄悄地永远不跑了。
         try {

@@ -37,9 +37,15 @@ final class Notify {
     static final String CH_CLASS = "class";
     /** 作业 / 考试截止。可以晚几分钟看到，但得看得见。 */
     static final String CH_DUE = "due";
+    /** 洗衣机洗完了（2026-12-02）。独立渠道，理由和下面那条分工注释一样：
+     *  用户可能想留着上课提醒、又不想被洗衣机打扰，反过来也一样。
+     *  🔴 别把它并进 class/due —— 那样关掉「上课提醒」就把洗衣机提醒一起关了，
+     *     而用户完全不知道发生了什么。 */
+    static final String CH_WASH = "wash";
 
     static final int ID_CLASS = 1000;
     static final int ID_DUE = 2000;
+    static final int ID_WASH = 3000;
 
     // ---------------------------------------------------------------- 渠道
 
@@ -68,10 +74,21 @@ final class Notify {
             ch.setDescription("作业快截止、考试快开始");
             nm.createNotificationChannel(ch);
         }
+        if (nm.getNotificationChannel(CH_WASH) == null) {
+            // 重要性给 HIGH：衣服洗完了还闷在机器里，越早知道越好
+            // （很多人是掐着时间去取的）。但**不加振动** —— 它不像上课
+            // 那么急，一条横幅加一声提示音就够，别把人从床上震起来。
+            NotificationChannel ch = new NotificationChannel(
+                    CH_WASH, "洗衣机洗完了", NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("胖乖生活的洗衣机倒计时结束时提醒");
+            nm.createNotificationChannel(ch);
+        }
     }
 
     static String channelOf(String kind) {
-        return "class".equals(kind) ? CH_CLASS : CH_DUE;
+        if ("class".equals(kind)) return CH_CLASS;
+        if ("wash".equals(kind)) return CH_WASH;
+        return CH_DUE;
     }
 
     // ---------------------------------------------------------------- 能不能响
@@ -151,7 +168,7 @@ final class Notify {
             b = new Notification.Builder(c, channelOf(kind));
         } else {
             b = new Notification.Builder(c);
-            b.setPriority("class".equals(kind)
+            b.setPriority(("class".equals(kind) || "wash".equals(kind))
                     ? Notification.PRIORITY_HIGH : Notification.PRIORITY_DEFAULT);
         }
         b.setSmallIcon(R.drawable.ic_notify)
@@ -177,7 +194,9 @@ final class Notify {
     static void clear(Context c, String kind) {
         NotificationManager nm = mgr(c);
         if (nm == null) return;
-        nm.cancel("class".equals(kind) ? ID_CLASS : ID_DUE);
+        if ("class".equals(kind)) { nm.cancel(ID_CLASS); return; }
+        if ("wash".equals(kind)) { nm.cancel(ID_WASH); return; }
+        nm.cancel(ID_DUE);
     }
 
     static void clearAll(Context c) {

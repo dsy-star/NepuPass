@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#edf6ff">
+  <title>东油通 · 新 UI 预览</title>
+  <link rel="stylesheet" href="ui-next.css">
+</head>
+<body>
+  <main id="ui-next-app" class="ui-shell" aria-live="polite">
+    <header class="ui-header">
+      <div>
+        <p class="ui-eyebrow">东油通 · UI NEXT</p>
+        <h1 id="ui-page-title">课表</h1>
+      </div>
+      <button class="ui-icon-button" type="button" data-action="refresh" aria-label="刷新当前页面" title="刷新当前页面">
+        <span aria-hidden="true">↻</span>
+      </button>
+    </header>
+
+    <section class="ui-content" id="ui-content" aria-label="页面内容"></section>
+
+    <nav class="ui-tabbar glass-surface" aria-label="主导航">
+      <button class="ui-tab is-active" type="button" data-page="schedule" aria-current="page">
+        <span class="ui-tab-icon" aria-hidden="true">▦</span><span>课表</span>
+      </button>
+      <button class="ui-tab" type="button" data-page="study">
+        <span class="ui-tab-icon" aria-hidden="true">◷</span><span>学习</span>
+      </button>
+      <button class="ui-tab" type="button" data-page="campus">
+        <span class="ui-tab-icon" aria-hidden="true">⌂</span><span>校园</span>
+      </button>
+      <button class="ui-tab" type="button" data-page="services">
+        <span class="ui-tab-icon" aria-hidden="true">⋮</span><span>功能</span>
+      </button>
+      <button class="ui-tab" type="button" data-page="me">
+        <span class="ui-tab-icon" aria-hidden="true">○</span><span>我的</span>
+      </button>
+    </nav>
+  </main>
+  <script defer src="ui-next-adapter.js"></script>
+  <script defer src="ui-next.js"></script>
+</body>
+</html>

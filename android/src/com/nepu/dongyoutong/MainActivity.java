@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
      * build_apk.py 校验 DongYouTong/ 版本标识与网页版本一致。
      *    改版本号时这里必须同步更新。
      */
-    public static final String UA_TAG = " DongYouTong/0.3.0-beta7";
+    public static final String UA_TAG = " DongYouTong/0.3.0-beta8";
 
     private WebView web;
     /** 后台登录（2026-11-30）。只在测试/关闭时需要整体收掉。 */
@@ -140,6 +140,10 @@ public class MainActivity extends Activity {
         // 提醒和小组件又一个对象（0.47.8）：它要拿 Activity 才能向系统要权限，
         // 而 NativeBridge 只持有一个 WebView。分开放也方便单独判它的方法名。
         web.addJavascriptInterface(new Reminder(this), "AndroidRemind");
+        // 洗衣机倒计时到点提醒（2026-12-02）：和 Remind 分开一个对象、分开一份
+        // 清单 —— 提醒那份清单是整体替换的，不能让「同步课表」顺手把洗衣机
+        // 这条抹掉。见 WashAlarm 的类注释。
+        web.addJavascriptInterface(new WashReminder(this), "AndroidWash");
         // 后台自动检查（0.50.0 v5）：排闹钟、报真实状态的那一面。
         web.addJavascriptInterface(new AutoBridge(this), "AndroidAuto");
         // 碰一碰（0.52.0 v7）：读一张卡、写一张卡。单独一个对象，

@@ -996,6 +996,22 @@
             <p class="tip note" id="washBalTip" hidden></p>
           </div>
 
+          <!-- 机器状态（2026-12-02）：付完钱开始洗之后，这里显示还剩多久。
+               没在洗的机器时整张卡不出现 —— 空着比「暂无」干净，也不白占一屏。
+               🔴 倒计时用的是订单详情里的 completeTime（服务端算好的），不是我们
+                  拿「下单时间 + 分钟数」估的；估的那份只在服务端没给时才兜底。 -->
+          <div class="card wtpad" id="washRunCard" hidden>
+            <div class="todohd"><span class="todotitle">正在洗</span></div>
+            <div class="wtrun" id="washRun">
+              <div class="wtrun-hd">
+                <span class="wtrun-name" id="washRunName">洗衣机</span>
+                <span class="wtrun-cnt" id="washRunCnt">--:--</span>
+              </div>
+              <div class="wtrun-bar"><i class="wtrun-fill" id="washRunFill"></i></div>
+              <p class="wtrun-sub" id="washRunSub"></p>
+            </div>
+          </div>
+
           <!-- 扫码认设备 -->
           <div class="card wtpad">
             <div class="todohd">

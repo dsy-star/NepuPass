@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 7;
+const APP_BETA_SEQ = 8;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -8069,6 +8069,14 @@ window.__hytPage = function (name) {
     // 接水页不是独立的一屏，它是「校园」那一页的主体（0.52.0 v7 加的）
     if (n === 'water') {
       switchTab('campus');
+      return;
+    }
+    // 「衣服洗好了」的通知点进来要落到胖乖那一屏（2026-12-02）。
+    //   页面名只能是小写字母（MainActivity 里 replaceAll("[^a-z]","")），
+    //   所以叫 `wash`，进来先切到「校园」再把胶囊拨到胖乖生活。
+    if (n === 'wash') {
+      switchTab('campus');
+      setFeat('wash');
       return;
     }
     switchTab('schedule');
@@ -18677,14 +18685,20 @@ const WASH_UI = {
   phone: '',
   avail: null,
   bal: null,                // null = 没读到。**绝不当 0 用**
-  shop: null,               // 小票（店铺余额）合计。null = 没读到
-  shopList: [],             // [{ shop, machine, coin }]
+  shop: null,               // 通用小票合计。null = 没读到
+  shopList: [],             // [{ shop, shopId, coin, money, principal, present }]
+  shopPrincipal: null,      // 小票本金合计
+  shopPresent: null,        // 小票赠送合计
   goods: null,              // 扫到的设备 { goodsId, name, orgName, payTypes, orgId }
   skus: [],
   pick: null,               // 选中的套餐 skuId（null = 没选）
   paying: '',               // 刚下单跳出去的订单号；回前台靠它决定要不要刷订单
   orders: [],
   orderAt: 0,
+  run: null,                // 正在洗的那台：{ orderId, orderNo, name, shop, fn,
+                            //   startAt, endAt, total, status, done }
+  runTimer: 0,              // 倒计时的 setInterval
+  runKey: '',               // 已经排过闹钟的「订单号+结束时间」，防重复排
   // 最近一次拿到的原始支付串（2026-12-02）。真机里支付宝报「交易异常」时，
   // 光看界面判断不了是编码错了还是串被截断了 —— 得把原串拿到手才说得清。
 };
@@ -18740,7 +18754,12 @@ function washPaintBal() {
   washPaintShop();
 }
 
-/** 小票（店铺余额）。和账号余额分开画：这两笔钱不通用。 */
+/** 通用小票（2026-12-02 改）。
+ *
+ *  🔴 上一版读的是「店铺受限余额」，跟官方「我的」页那个「小票 ¥40.0」
+ *     不是同一笔钱，所以用户明明有 40 元却显示 0。现在读的是通用小票
+ *     （`tokenCoin/userTokenCoins`），余额、本金、赠送三个数一起给。
+ */
 function washPaintShop() {
   const el = $('washShopV');
   if (!el) return;
@@ -18755,19 +18774,17 @@ function washPaintShop() {
   if (!list.length) {
     // 接口通了、且真的一条都没有 —— 这是「没充过」，不是「读不到」。
     // 没充过时只说一句短的：这一行在 320 小屏上每多一行都要顶破一屏。
-    tip.textContent = '没充过小票，它和上面的余额不通用。';
+    tip.textContent = '没充过通用小票，它能抵现金用。';
     tip.hidden = false;
     tip.classList.remove('bad');
     return;
   }
-  const shops = [];
-  list.forEach((x) => {
-    const s = String((x && x.shop) || '').trim();
-    if (s && shops.indexOf(s) < 0) shops.push(s);
-  });
-  tip.textContent = shops.length
-    ? ('只能在 ' + shops.join('、') + ' 抵扣，和上面的余额不通用。')
-    : '小票只能在那家店抵扣，和上面的余额不通用。';
+  // 本票拆成「本金 + 赠送」，官方「我的」页就是这么写的（余额 40 / 本金 20 / 赠送 20）。
+  const p = WASH_UI.shopPrincipal, g = WASH_UI.shopPresent;
+  const hasSplit = (typeof p === 'number' && isFinite(p)) && (typeof g === 'number' && isFinite(g));
+  tip.textContent = hasSplit
+    ? ('本金 ¥' + p.toFixed(2) + ' · 赠送 ¥' + g.toFixed(2) + '，能抵现金用。')
+    : '充值送的虚拟储值币，消费时自动抵扣。';
   tip.hidden = false;
   tip.classList.remove('bad');
 }
@@ -18900,6 +18917,8 @@ async function washLoadOrders(page) {
     }
     WASH_UI.orderAt = Date.now();
     washPaintOrders();
+    washPickRunning();
+    return;
   } catch (e) {
     const tip = $('washOrderTip');
     if (tip) { tip.textContent = '订单没读到：' + ((e && e.message) || e); tip.hidden = false; }
@@ -18907,6 +18926,164 @@ async function washLoadOrders(page) {
     washOrderBusy = false;
     if (more) more.disabled = false;
   }
+}
+
+/* ---- 机器状态（2026-12-02）----
+ *
+ * 用户要的是「付完钱之后，这台机器还剩多久」。
+ *
+ * 🔴 判定「还在洗」只用 `orderStatus === 2`（已支付）+ 结束时间还没到。
+ *    洗衣机是先付钱后启动，2 之外的状态（0 待支付 / 1 超时 / 3 已完成 /
+ *    4 已取消 / 5 退款中 / 6 已退款）都不算在洗 —— 拿 0 或 1 去倒计时会
+ *    显示一台根本没转的机器。
+ *
+ * 🔴 结束时间优先用 `completeTime`（服务端算好的），拿不到才用
+ *    `createTime + markMinutes * 60` 兜底（iOS 客户端就是这么算的）。
+ */
+function washTime(v) {
+  // 服务端给的是 `2026-12-02 18:30:00` 这种本地时间字符串。
+  // 🔴 不能用 Date.parse —— 带空格的格式各浏览器行为不一致，安卓老 WebView
+  //    在部分机型上会返回 NaN。自己拆，稳。
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(v || ''));
+  if (!m) return 0;
+  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)).getTime();
+}
+
+function washRunOf(o) {
+  if (!o) return null;
+  if (o.status !== 2) return null;
+  const start = washTime(o.createTime) || (o.at ? washTime(o.at) : 0);
+  let end = washTime(o.completeTime);
+  if (!end && start && typeof o.minutes === 'number' && o.minutes > 0) {
+    end = start + o.minutes * 60000;
+  }
+  if (!end) return null;
+  return {
+    orderId: o.id, orderNo: o.orderNo || '',
+    name: o.name || '洗衣机', shop: o.shop || '', fn: o.fn || '',
+    startAt: start, endAt: end, total: Math.max(1, end - start),
+    status: o.status, done: Date.now() >= end,
+  };
+}
+
+/** 从订单列表里挑出「正在洗的那一台」。
+ *
+ *  一屏只放一台：官方自己的 App 也是这个口径（一单洗完才起下一单）。
+ *  真有第二台在洗就取最先结束的那台 —— 用户最关心的就是它。
+ */
+function washPickRunning() {
+  const arr = (WASH_UI.orders || []).map(washRunOf).filter(Boolean);
+  arr.sort((a, b) => a.endAt - b.endAt);
+  const run = arr.length ? arr[0] : null;
+  const key = run ? (run.orderNo + '|' + run.endAt) : '';
+  if (key && key !== WASH_UI.runKey) {
+    WASH_UI.runKey = key;
+    washArmAlarm(run);
+  }
+  if (!run) {
+    // 这一单可能被取消了 / 退款了 / 已经洗完了，但闹钟还挂在系统里。
+    // 不撤的话到点照样弹「衣服洗好了」，人跑下去发现机器没动。
+    const st = washAlarmState();
+    if (st && st.on && st.order) {
+      const still = (WASH_UI.orders || []).some((o) => o.orderNo === st.order && o.status === 2);
+      if (!still) washClearAlarm();
+    }
+    WASH_UI.runKey = '';
+  }
+  WASH_UI.run = run;
+  washPaintRun();
+}
+
+/** 读一眼系统里排着的那条闹钟（`AndroidWash.state()`）；读不到就当没有。 */
+function washAlarmState() {
+  if (!window.AndroidWash || typeof window.AndroidWash.state !== 'function') return null;
+  try {
+    const s = String(window.AndroidWash.state() || '');
+    return s ? JSON.parse(s) : null;
+  } catch (e) { return null; }
+}
+
+function washClearAlarm() {
+  if (!window.AndroidWash || typeof window.AndroidWash.clear !== 'function') return;
+  try { window.AndroidWash.clear(); } catch (e) { /* 没排过就算了 */ }
+}
+
+/** 给这一单排一个「洗完了」的闹钟。
+ *
+ *  🔴 必须排系统闹钟，不能只在页面里 setTimeout：App 被划掉、屏幕黑了、
+ *     切到别的页面，setTimeout 全都停摆，衣服洗完了没人知道。走
+ *     `AndroidWash.set()` → AlarmManager → 广播 → 通知，才是真的会响。
+ */
+function washArmAlarm(run) {
+  if (!window.AndroidWash || typeof window.AndroidWash.set !== 'function') return;
+  if (run.done) return;
+  const at = run.endAt;
+  if (!(at > Date.now() + 5000)) return;   // 不到 5 秒就要响的不排，没意义
+  try {
+    const why = String(window.AndroidWash.set(JSON.stringify({
+      at: at,
+      title: '衣服洗好了',
+      body: (run.shop ? run.shop + ' · ' : '') + run.name + ' 洗完了，记得去取。',
+      name: run.name,
+      order: run.orderNo,
+    })) || '');
+    if (why) console.warn('[wash] 闹钟没排上：' + why);
+  } catch (e) { /* 排不上不影响倒计时 */ }
+}
+
+function washFmtLeft(ms) {
+  const s0 = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(s0 / 3600);
+  const m = Math.floor((s0 % 3600) / 60);
+  const s = s0 % 60;
+  const p2 = (x) => (x < 10 ? '0' + x : String(x));
+  return h > 0 ? (h + ':' + p2(m) + ':' + p2(s)) : (p2(m) + ':' + p2(s));
+}
+
+function washPaintRun() {
+  const card = $('washRunCard');
+  if (!card) return;
+  const run = WASH_UI.run;
+  if (!run) {
+    card.hidden = true;
+    if (WASH_UI.runTimer) { clearInterval(WASH_UI.runTimer); WASH_UI.runTimer = 0; }
+    return;
+  }
+  card.hidden = false;
+  const left = run.endAt - Date.now();
+  const done = left <= 0;
+  const nm = $('washRunName'), cnt = $('washRunCnt'), fill = $('washRunFill'), sub = $('washRunSub');
+  if (nm) nm.textContent = (run.shop ? run.shop + ' · ' : '') + run.name;
+  if (cnt) cnt.textContent = done ? '洗好了' : washFmtLeft(left);
+  const pct = done ? 100 : Math.min(100, Math.max(0, ((run.total - left) / run.total) * 100));
+  if (fill) fill.style.width = pct.toFixed(1) + '%';
+  if (sub) {
+    const endTxt = (() => {
+      const d = new Date(run.endAt);
+      const p2 = (x) => (x < 10 ? '0' + x : String(x));
+      return p2(d.getHours()) + ':' + p2(d.getMinutes());
+    })();
+    sub.textContent = done
+      ? (run.fn ? run.fn + ' 已经结束，可以取衣服了。' : '已经结束，可以取衣服了。')
+      : ('预计 ' + endTxt + ' 洗完' + (run.fn ? ' · ' + run.fn : '') + '。到点会通知你。');
+  }
+  if (WASH_UI.runTimer) { clearInterval(WASH_UI.runTimer); WASH_UI.runTimer = 0; }
+  if (done) return;
+  // 每秒重画一次。这是**界面显示**用的，真正叫人的是系统闹钟。
+  WASH_UI.runTimer = setInterval(() => {
+    const r = WASH_UI.run;
+    if (!r) { clearInterval(WASH_UI.runTimer); WASH_UI.runTimer = 0; return; }
+    const lf = r.endAt - Date.now();
+    if (lf <= 0) {
+      clearInterval(WASH_UI.runTimer); WASH_UI.runTimer = 0;
+      r.done = true;
+      washPaintRun();
+      return;
+    }
+    const c2 = $('washRunCnt'), f2 = $('washRunFill');
+    if (c2) c2.textContent = washFmtLeft(lf);
+    if (f2) f2.style.width = Math.min(100, Math.max(0, ((r.total - lf) / r.total) * 100)).toFixed(1) + '%';
+  }, 1000);
 }
 
 function washExpire(msg) {
@@ -18921,6 +19098,10 @@ function washExpire(msg) {
   WASH_UI.skus = [];
   WASH_UI.orders = [];
   WASH_UI.orderAt = 0;
+  WASH_UI.run = null;
+  WASH_UI.runKey = '';
+  if (WASH_UI.runTimer) { clearInterval(WASH_UI.runTimer); WASH_UI.runTimer = 0; }
+  washPaintRun();
   const off = $('washNeedLogin'), on = $('washOn');
   if (off) off.hidden = false;
   if (on) on.hidden = true;
@@ -18960,6 +19141,9 @@ async function renderWash() {
     else if (r && r.available === false) washNeedSay('这个版本打不开胖乖生活', '请更新东油通。');
     else if (r && r.broken) washNeedSay('上次存的登录状态坏了', '重新登一次就好。');
     else washNeedSay('还没登录胖乖生活', '洗衣机的扫码、余额、订单都要先登录。');
+    WASH_UI.run = null;
+    if (WASH_UI.runTimer) { clearInterval(WASH_UI.runTimer); WASH_UI.runTimer = 0; }
+    washPaintRun();
     washPaintBal();
     renderFeatSeg();
     return;
@@ -19008,6 +19192,8 @@ async function washLoadShop() {
     }
     WASH_UI.shop = washNum(r.total);
     WASH_UI.shopList = Array.isArray(r.items) ? r.items : [];
+    WASH_UI.shopPrincipal = washNum(r.principal);
+    WASH_UI.shopPresent = washNum(r.present);
     washPaintShop();
   } catch (e) {
     WASH_UI.shop = null;
@@ -19167,6 +19353,12 @@ async function washLogout() {
   WASH_UI.shop = null;
   WASH_UI.shopList = [];
   washPaintShop();
+  // 退出登录就别再响「衣服洗好了」了（2026-12-02）。闹钟是独立的，
+  // 不在这里撤的话，用户换账号后还会收到上一个人的机器提醒。
+  WASH_UI.run = null;
+  WASH_UI.runKey = '';
+  if (WASH_UI.runTimer) { clearInterval(WASH_UI.runTimer); WASH_UI.runTimer = 0; }
+  washPaintRun();
   try { await api('/api/wash/logout'); } catch (e) { /* 清本地就够 */ }
   toast('已退出');
   washStateAt = 0;

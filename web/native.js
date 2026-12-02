@@ -7488,34 +7488,46 @@
       return { ok: true };
     },
 
-    /** 店铺余额 —— 官方 App「我的」页里那一格叫**小票**（2026-12-01 用户截图确认）。
+    /** 通用小票余额（2026-12-02 改）。
      *
-     *  🔴 它和 `info()` 读的 `balance` **不是同一笔钱**：
-     *     `balance` = 账号余额（通用，官方渠道充，全站能花）；
-     *     `remainCoin` = 店铺/受限余额（在这家店的机器上直接抵扣，退不出来）。
-     *     官方两款客户端都这么分：wash 只做了账号余额，pangguai-ios 的
-     *     RechargeView 把两者并排写成「账号余额 / 店铺余额」。
+     *  🔴 上一版打的是 `user/astrict/list`，那是**店铺/受限余额**（只能在那家店
+     *     抵扣、退不出来），跟官方「我的」页里写的「小票 ¥40.0」不是同一笔钱
+     *     —— 用户明明有 40 元小票，这里读出来是 0，就是打错了接口。
+     *
+     *  真正的小票在 H5 的「通用小票」页（`/user/recharge/goldList`），它调的是
+     *  `tokenCoin/userTokenCoins`，逐条给 `totalAmount`（余额）/ `principalAmount`
+     *  （本金）/ `presentAmount`（赠送），单位是「点」，1 点 = 1 元。
      *
      *  返回 `total` 为 null 表示**一条都没解析出来**（不是 0 元）。
      */
     shopBalances: async function () {
       var st = washLoad();
       if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
-      var d = await washReq('user/astrict/list', {}, st.token);
-      var arr = Array.isArray(d) ? d : [];
+      var d = await washReq('tokenCoin/userTokenCoins', { page: 1, pageSize: 100 }, st.token);
+      var o = (d && typeof d === 'object') ? d : {};
+      var arr = Array.isArray(o.items) ? o.items : (Array.isArray(d) ? d : []);
       var out = [];
       var total = 0;
       var any = false;
+      var all = 0;      // 本金合计
+      var gift = 0;     // 赠送合计
       for (var i = 0; i < arr.length; i++) {
         var x = arr[i] || {};
-        var coin = String(x.remainCoin == null ? '' : x.remainCoin);
+        var coin = String(x.totalAmount == null ? '' : x.totalAmount);
         var n = wNum(coin.replace(/,/g, ''));
         if (n != null) { total += n; any = true; }
+        var p = wNum(String(x.principalAmount == null ? '' : x.principalAmount).replace(/,/g, ''));
+        var g = wNum(String(x.presentAmount == null ? '' : x.presentAmount).replace(/,/g, ''));
+        if (p != null) all += p;
+        if (g != null) gift += g;
         out.push({
-          shop: String(x.shopNames || ''),
-          machine: String(x.machineTypeNames || ''),
+          shop: String(x.shopName || ''),
+          shopId: x.shopId == null ? '' : String(x.shopId),
+          machine: '',
           coin: coin,
           money: n,
+          principal: p,
+          present: g,
         });
       }
       // 🔴 三态要分清，否则界面只能说「没读到」：
@@ -7523,7 +7535,35 @@
       //    有记录都能解析 → 合计；
       //    有记录但一条都没解析出数字 → null（真·没读到，不能冒充 0）。
       var tot = arr.length === 0 ? 0 : (any ? total : null);
-      return { items: out, total: tot };
+      return { items: out, total: tot, principal: all, present: gift };
+    },
+
+    /** 一笔订单的详情（`/order/detail`，参数只有 `orderId`）。
+     *
+     *  要它是因为**只有这里知道还剩多久**：`completeTime` 是服务端算好的
+     *  预计完成时间，比我们拿「下单时间 + markMinutes」估的准（官方 H5 的
+     *  deviceStatus 页也是读这个字段倒计时）。
+     */
+    detail: async function (orderId) {
+      var st = washLoad();
+      if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
+      var oid = String(orderId == null ? '' : orderId);
+      if (!oid) throw washErr('没有订单号', 'input');
+      var x = await washReq('order/detail', { orderId: oid }, st.token);
+      if (!x || typeof x !== 'object') return null;
+      return {
+        id: intOrNull(x.id),
+        orderNo: String(x.orderNo || ''),
+        status: intOrNull(x.orderStatus),
+        name: String(x.machineName || ''),
+        shop: String(x.shopName || ''),
+        fn: String(x.machineFunctionName || ''),
+        createTime: String(x.createTime || ''),
+        completeTime: String(x.completeTime == null ? '' : x.completeTime),
+        finishTime: String(x.finishTime == null ? '' : x.finishTime),
+        minutes: intOrNull(x.markMinutes),
+        money: String(x.payPrice == null ? '' : x.payPrice),
+      };
     },
   };
 
@@ -7806,7 +7846,11 @@
         }
         if (path === '/api/wash/shopbal') {
           var wsb = await WashApi.shopBalances();
-          return { ok: true, items: wsb.items, total: wsb.total };
+          return { ok: true, items: wsb.items, total: wsb.total, principal: wsb.principal, present: wsb.present };
+        }
+        if (path === '/api/wash/detail') {
+          var wd = await WashApi.detail(body && body.orderId);
+          return { ok: true, order: wd };
         }
         // ---------------- 慧生活798（直饮水） ----------------
         // 和 bridge.py 的 /api/water/* **一一对应**（路径、字段、错误形状都一样），
