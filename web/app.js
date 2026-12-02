@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 4;
+const APP_BETA_SEQ = 5;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -13948,16 +13948,46 @@ function showUpdateSheet(info, force) {
   if (!updResume(info)) { updDl = null; updPaint(info); }
 }
 
-/** 交给外部打开：APK 里走系统浏览器，网页版新开一个标签页。 */
+/** 交给外部打开：APK 里走系统浏览器，网页版新开一个标签页。
+ *
+ *  🔴 返回 true 的含义是「**已经交给一个真的能处理它的东西**」，不是「没抛异常」。
+ *    2026-12-02：支付宝那条路上界面报「跳到支付宝了」，实际一个窗口都没起。
+ *    原因是这里的兜底 `window.open('alipays://…')` —— WebView 里它照样返回一个
+ *    window 对象（所以判成成功），但 WebView 根本不认这个 scheme，什么都不会发生。
+ *    自身带 scheme 的地址（alipays: / weixin: / intent: …）没有「网页兜底」这回事：
+ *    要么交给系统打开那个 App，要么就是打不开。所以这里**只走原生**，不落 window.open。
+ */
 function openExternal(url) {
+  const u = String(url || '');
+  const lower = u.toLowerCase();
+  const isWeb = lower.indexOf('http://') === 0 || lower.indexOf('https://') === 0;
   if (NATIVE && window.NativeApi && typeof window.NativeApi.openUrl === 'function') {
-    try { if (window.NativeApi.openUrl(url)) return true; } catch (e) { /* 落到下面 */ }
+    try { if (window.NativeApi.openUrl(u)) return true; } catch (e) { /* 落到下面 */ }
   }
+  if (!isWeb) return false;
   try {
-    const w = window.open(url, '_blank');
+    const w = window.open(u, '_blank');
     if (w) return true;
   } catch (e) { /* 被拦截 */ }
   return false;
+}
+
+/** `openExternal` 的「说清楚为什么失败」版。只给需要分情况讲话的地方用（目前只有支付宝）。
+ *  返回 '' = 成功；否则是给用户看的一句原因。 */
+function openExternalWhy(url) {
+  const u = String(url || '');
+  if (NATIVE && window.NativeApi && typeof window.NativeApi.openUrlWhy === 'function') {
+    try {
+      const r = String(window.NativeApi.openUrlWhy(u) || '');
+      if (r === 'ok') return '';
+      if (r === 'none') return '这个版本的东油通还不会跳别的 App，更新一下';
+      return r.replace(/^fail:\s*/, '') || '打不开';
+    } catch (e) {
+      return (e && e.message) || '打不开';
+    }
+  }
+  if (openExternal(u)) return '';
+  return '打不开';
 }
 
 /* ---- 直饮水（慧生活798）----------------------------------------------
@@ -19247,10 +19277,20 @@ async function washPay() {
     }
 
     if (url) {
-      if (!openExternal(url)) {
-        // 十有八九是没装支付宝（ActivityNotFoundException）。
-        washScanTip('订单下了（' + orderNo + '），但打不开支付宝 —— ' +
-                    '这台手机可能没装。装好再来，或去官方 App / 支付宝扫码付。', true);
+      // 🔴 2026-12-02：这里原来用 openExternal（布尔），跳不出去也报「成功」。
+      //   现在拿原因：跳不出去就把订单收掉，并把话说明白。
+      const why = openExternalWhy(url);
+      if (why) {
+        let wiped2 = false;
+        try {
+          const rr = await api('/api/wash/cancel', { orderId: orderNo });
+          wiped2 = !!(rr && rr.ok);
+        } catch (e) { /* 取消失败下面会说 */ }
+        washScanTip(
+          '订单下了（' + orderNo + '），但没跳进支付宝：' + why + '。' +
+          (wiped2 ? '这笔单已经取消了，装好支付宝再来。'
+                  : '这笔单没取掉，去官方 App 里能取消。'),
+          true);
         return;
       }
       toast('跳到支付宝了，付完回来会自动刷新订单', 2600);

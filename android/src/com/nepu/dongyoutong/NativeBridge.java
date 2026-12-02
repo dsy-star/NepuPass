@@ -1039,8 +1039,16 @@ public class NativeBridge {
     public String openUrl(String url) {
         String u = url == null ? "" : url.trim();
         if (u.isEmpty()) return "fail: 没有地址";
-        if (u.length() > 2048) return "fail: 地址太长";
         String lower = u.toLowerCase(java.util.Locale.ROOT);
+        // 🔴 长度闸（2026-12-02 修）：原先是写死的 2048，把支付宝订单串全挡了。
+        //   支付宝 app 支付的 `orderSuffix` 是整串 `app_id=..&biz_content=..&sign=..`，
+        //   一千多到三千多字符，URL 编码后还要再涨一半 —— 正常订单串几乎必然超 2048。
+        //   被挡之后 openUrl 返回 "fail: 地址太长"，而 app.js 的 openExternal 还会
+        //   退到 window.open，WebView 里那个 window 对象照样是"成功"的，
+        //   于是界面报「跳到支付宝了」，实际上一个窗口都没起来。
+        //   ⇒ 按 scheme 分开量：网页地址仍 2048（够长），支付宝串给 8192。
+        if (!lower.startsWith("alipays://") && u.length() > 2048) return "fail: 地址太长";
+        if (lower.startsWith("alipays://") && u.length() > 8192) return "fail: 订单串太长";
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
             // 2026-12-02：胖乖生活下单要跳支付宝，官方走
             // `alipays://platformapi/startapp?appId=20000125&orderSuffix=...`
@@ -1054,8 +1062,21 @@ public class NativeBridge {
         try {
             Intent it = new Intent(Intent.ACTION_VIEW, Uri.parse(u));
             it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (lower.startsWith("alipays://")) {
+                // 🔴 起之前先问一句「有没有人接」（2026-12-02）。
+                //   startActivity 成功只说明**某个** Activity 接下了这个 intent，
+                //   并不代表支付宝真的把订单打开了；没装支付宝时某些 ROM 会给出
+                //   一个什么都不做的兜底 receiver，用户看到的就是「点了没反应」。
+                //   resolveActivity 为 null 才是确定的「没装/不认这个 scheme」。
+                android.content.pm.ResolveInfo ri =
+                        web.getContext().getPackageManager()
+                                .resolveActivity(it, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+                if (ri == null) return "fail: 没装支付宝，或它不认这个跳转";
+            }
             web.getContext().startActivity(it);
             return "ok";
+        } catch (android.content.ActivityNotFoundException e) {
+            return "fail: 手机上没有能打开它的应用";
         } catch (Throwable t) {
             return "fail: " + t;
         }

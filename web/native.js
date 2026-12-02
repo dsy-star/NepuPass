@@ -7163,16 +7163,35 @@
     if (!raw) return '';
     // 服务端偶尔把订单串再包一层 JSON。真·订单串是 k=v&k=v，本身不含花括号。
     if (raw.charAt(0) === '{' || raw.charAt(0) === '[') {
+      // 🔴 2026-12-02：键名照抄 pangguai-ios 的 `payInfoKeys`（`PGProtocol.swift:39`）。
+      //   原来只认 4 个键，漏了 payParam / payInfo / payInfoStr / payInfoJson；
+      //   服务端要是回 `{"payInfo":"app_id=…"}`，就一个都取不到，然后拿**整个
+      //   JSON** 去当订单串拼 orderSuffix —— 支付宝解不开，表现就是「点了没反应」。
+      const keys = ['prepayParam', 'payParam', 'payParams', 'payInfo',
+                    'payInfoStr', 'payInfoJson', 'orderStr', 'signStr'];
+      let got = '';
       try {
-        var j = JSON.parse(raw);
-        var keys = ['prepayParam', 'payParams', 'orderStr', 'signStr'];
-        for (var i = 0; i < keys.length; i++) {
-          var v = j && j[keys[i]];
-          if (typeof v === 'string' && v && v.charAt(0) !== '{') { raw = v.trim(); break; }
+        const j = JSON.parse(raw);
+        for (let i = 0; i < keys.length; i++) {
+          const v = j && j[keys[i]];
+          if (typeof v === 'string' && v && v.charAt(0) !== '{') { got = v.trim(); break; }
         }
       } catch (e) { /* 不是 JSON 就照原串走 */ }
+      // 取不到就认输：拿着一个 JSON 去拼 orderSuffix，只会得到一个支付宝不认的串。
+      if (!got) return '';
+      raw = got;
     }
-    if (!raw || raw.indexOf('=') < 0) return '';
+    if (!raw) return '';
+    // 🔴 2026-12-02：服务端有两种回法，不能一律当订单串。
+    //   ① `app_id=..&method=alipay.trade.app.pay&..&sign=..` → 拼 alipays://
+    //   ② 一个 http(s) 的 mweb/h5 支付页 → **原样交出去**（浏览器里那页会自己
+    //      再拉支付宝，还可能带上小票抵扣的信息）。把它当订单串塞进 orderSuffix
+    //      会得到一个支付宝解不开的串，表现就是「点了没反应」。
+    var low = raw.toLowerCase();
+    if (low.indexOf('http://') === 0 || low.indexOf('https://') === 0) return raw;
+    // 支付宝 app 支付串一定带 `app_id=`（`app_id=…&method=alipay.trade.app.pay&…&sign=…`）。
+    // 不带就别硬拼 —— 拼出去也只会让支付宝什么都不做。
+    if (raw.indexOf('app_id=') < 0) return '';
     return 'alipays://platformapi/startapp?appId=20000125&orderSuffix=' + encodeURIComponent(raw);
   }
 
@@ -8452,6 +8471,19 @@
       if (!(window.Android && typeof window.Android.openUrl === 'function')) return false;
       try { return String(window.Android.openUrl(String(url || '')) || '') === 'ok'; }
       catch (e) { return false; }
+    },
+
+    /** 同 `openUrl`，但把 Java 那句失败原因原样带回来（"ok" / "fail: …"）。
+     *
+     *  2026-12-02 加：支付宝那条路上「点了没反应」被报成「跳转成功」，
+     *  就是因为布尔值把三种完全不同的处境压成一个 false/true：
+     *    没装支付宝 / 订单串太长 / 壳里根本没这个方法。
+     *  这三种要说三句不同的话，所以得把原话拿回来。
+     */
+    openUrlWhy: function (url) {
+      if (!(window.Android && typeof window.Android.openUrl === 'function')) return 'none';
+      try { return String(window.Android.openUrl(String(url || '')) || ''); }
+      catch (e) { return 'fail: ' + ((e && e.message) || e); }
     },
 
     /** 别的 App 装了没有。返回 '1' / '0' / 'none'。
