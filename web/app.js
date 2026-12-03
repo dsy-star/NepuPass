@@ -99,8 +99,8 @@ const DAY_CN = ['一', '二', '三', '四', '五', '六', '日'];
    这种没法解释的事。现在 build_apk.py 从这里读，更新清单里的
    version/code 也由 tools/make_update_json.py 从这里读。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '0.3.0';
-const APP_CODE = 3000;
+const APP_VERSION = '0.4.0';
+const APP_CODE = 4000;
 
 /* 功能说明书的地址（2026-11-15）。
  *
@@ -140,7 +140,7 @@ const APP_CODE = 3000;
  *    'beta' 的包不许当正式清单发（code 撞号），'stable' 的包不许进测试清单
  *    （同一版号下分不清谁是谁）。
  * 🔴 这个文件在公开仓库里，改完直接提交 —— 它不是密钥，别学 BETA_KEY 那套。 */
-const APP_CHANNEL = 'stable';
+const APP_CHANNEL = 'beta';
 
 /* 测试版序号（2026-11-07 起）：同一版号下的 v1 / v2 / v3…，正式版永远是 0。
  *
@@ -149,7 +149,7 @@ const APP_CHANNEL = 'stable';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 0;
+const APP_BETA_SEQ = 1;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -387,6 +387,10 @@ let CFG = Object.assign(
     // 而这条提示是**常驻行内提示**，不弹窗 —— 弹窗会被点掉，行内的一直在。
     alertOn: true, alertLow: 20,
     theme: 'system',
+    // 界面风格（2026-12-03）：'' = 极简（默认）/ 'immersive' = 沉浸光感 / 'liquid' = 液态玻璃。
+    // 🔴 默认必须是空串 —— 极简就是「原来那套」，换了它等于给所有老用户
+    //    悄悄改了一版外观。见 applyUI() 那段注释。
+    uiStyle: '',
     // 检查更新：默认开着，默认**每天查一次**（一次请求，几百字节）。
     // 为什么不是「每次打开」：一天开十次 App 就查十次，而一天之内
     // 根本不会有新版本 —— 纯属白耗流量。想更勤可以在设置里改成「每次打开」。
@@ -505,6 +509,126 @@ function applyTheme(mode) {
   }
 }
 applyTheme(CFG.theme);
+
+/* ---------------------------------------------------------------- 界面风格 */
+/* 三档（2026-12-03）：'' = 极简（默认）/ 'immersive' = 沉浸光感 / 'liquid' = 液态玻璃。
+   只影响**表面**（页头、底栏、弹层、按压反馈），卡片一律实色 ——
+   课表一屏几十格，每格都加背景模糊，低端机滚动直接掉到 5 帧，且模糊过的字发灰。
+
+   🔴 默认档必须和之前逐像素一致。所以这里写的是「有 style 才挂 data-ui」，
+      删掉属性就等于把 app.css 末尾那一整段全部关掉 —— 那一段每一行都以
+      `html[data-ui]` 或 `html[data-mat]` 开头，属性不在就一条都不匹配。 */
+const UI_STYLES = ['immersive', 'liquid'];
+const UI_LABELS = { '': '极简', immersive: '沉浸光感', liquid: '液态玻璃' };
+/** 设置页那三颗的名字与说明。写在数据里而不是 HTML 字符串里，
+ *  是为了让「我的」那行灰字和设置页共用同一份名字（见 renderSettingsPage）。 */
+const UI_CHOICES = [
+  ['', '极简', '白卡，不用玻璃'],
+  ['immersive', '沉浸光感', '整页淡底，卡片是乳玻璃'],
+  ['liquid', '液态玻璃', '几乎全透的厚玻璃'],
+];
+
+function uiStyleNow() {
+  const s = String(CFG.uiStyle || '');
+  return UI_STYLES.indexOf(s) >= 0 ? s : '';
+}
+
+/* 玻璃档是否开着。极简下所有和「跟手光晕、滚动变厚」相关的监听都不挂，
+   这样默认档一个额外的事件监听都没有，行为和 0.3.0 完全一样。 */
+let GLASS_ON = false;
+const GLASS = { raf: 0, el: null, bound: false };
+
+/** 首屏之前就要生效的那一半。
+ *
+ *  🔴 只写属性，不碰下面那些函数（GLASS 之类此刻可能还在暂时性死区里，
+ *     碰了就是 ReferenceError → 整份 app.js 停摆 → 白屏）。
+ *     属性写进 <html> 的这一刻，app.css 里 data-ui 那几段就已经在首帧生效了，
+ *     用户看到的第一眼就是对的材质，不会出现「先白一下再变色」。 */
+function applyUIEarly() {
+  const s = uiStyleNow();
+  const h = document.documentElement;
+  const on = !!s;
+  if (s) h.dataset.ui = s; else h.removeAttribute('data-ui');
+  if (on) h.setAttribute('data-mat', '1'); else h.removeAttribute('data-mat');
+  try { GLASS_ON = on; } catch (e) { /* 极老引擎：忽略 */ }
+}
+
+/** 换风格（或换深浅之后重算一遍）。
+ *
+ *  🔴 极简档要把玻璃留下的痕迹**全部**清掉：`.scrolled`（页头变厚）、
+ *     以及 scroll 容器上的内边距。不清的话，从「沉浸光感」切回「极简」，
+ *     页头仍然保持着「滚过」的那份厚重底色 —— 那条规则已经不匹配了，
+ *     但 class 还在，下一次进这一页会先闪一下再恢复。 */
+function applyUI() {
+  const s = uiStyleNow();
+  const h = document.documentElement;
+  if (s) h.dataset.ui = s; else h.removeAttribute('data-ui');
+  const on = !!s;
+  if (on) h.setAttribute('data-mat', '1'); else h.removeAttribute('data-mat');
+  GLASS_ON = on;
+  if (on) {
+    bindGlass();
+  } else {
+    TABS.concat(SUBPAGES).forEach((t) => {
+      const pg = $('page-' + t);
+      if (pg) pg.classList.remove('scrolled');
+    });
+  }
+  // 「我的 → 设置」那行右边写着当前风格：不进去也知道现在用的是哪套。
+  const row = $('meTheme');
+  if (row && !row.dataset.themeOnly) row.title = '外观 · ' + (UI_LABELS[s] || '极简');
+}
+
+/** 一条滚动监听，管所有页的「页头变厚」。
+ *
+ *  🔴 捕获阶段收一次就够了：`.scroll` 有十几个（每页一个），逐个 addEventListener
+ *     的话切一页就要挂一次、删一次，漏删的那个会一直在后台跑 rAF。
+ *     捕获阶段在 document 上收，`e.target` 就是真正在滚的那个 `.scroll`。
+ *  🔴 只改 class，不改样式值 —— class 一变，上面那两条规则自己接管，
+ *     而它们只有「薄 / 厚」两档，不会每帧重建模糊链。 */
+function bindGlass() {
+  if (!GLASS_ON) return;
+  if (GLASS.bound) return;
+  GLASS.bound = true;
+  document.addEventListener('scroll', (e) => {
+    const el = e.target;
+    if (!el || !el.classList || !el.classList.contains('scroll')) return;
+    GLASS.el = el;
+    if (GLASS.raf) return;
+    GLASS.raf = requestAnimationFrame(() => {
+      GLASS.raf = 0;
+      pgGlassSync(GLASS.el);
+    });
+  }, true);
+  window.addEventListener('resize', () => {
+    /* 尺寸变了，滚动位置的含义也变了：重新判一次每页的状态。 */
+    const cur = $('page-' + CUR_PAGE);
+    if (cur) pgGlassSync(cur);
+  });
+  /* 触点光晕：手指按在哪儿，光就从哪儿散开。
+     写的是 `--gx/--gy`（百分比），CSS 那边拿它当 radial-gradient 的圆心。 */
+  document.addEventListener('pointerdown', (e) => {
+    if (!GLASS_ON) return;
+    const t = e.target;
+    const hit = t && t.closest && t.closest('.tab, .row.tap, .seg-btn, .uiopt, .btn');
+    if (!hit) return;
+    const r = hit.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    hit.style.setProperty('--gx', Math.round((e.clientX - r.left) / r.width * 100) + '%');
+    hit.style.setProperty('--gy', Math.round((e.clientY - r.top) / r.height * 100) + '%');
+  }, true);
+}
+
+/** 「这一页滚过没有」—— 页头据此从薄玻璃变厚玻璃。 */
+function pgGlassSync(pg) {
+  if (!GLASS_ON || !pg) return;
+  const sc = pg.querySelector('.scroll');
+  pg.classList.toggle('scrolled', !!(sc && sc.scrollTop > 6));
+}
+
+/* 首屏前就把属性挂上（见 applyUIEarly 上面那段）。 */
+applyUIEarly();
+
 const systemThemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
 const onSystemThemeChange = () => {
   if (CFG.theme === 'system') applyTheme('system');
@@ -1932,7 +2056,11 @@ function pgLayer(el, z, shadow) {
   el.style.bottom = '0';
   el.style.zIndex = String(z);
   el.style.willChange = 'transform';
-  el.style.backgroundImage = 'var(--bg-grad)';
+  // 🔴 这一层底必须和 body 上那层**完全一样**。玻璃档下 body 多铺了一层
+  //    氛围膜（`--m-aura`），这里只铺 `--bg-grad` 的话，换页滑到一半会看到
+  //    「一页有色、一页没色」的分界线 —— 这正是用户说的「切页露底」。
+  //    `--pg-fill` 由 app.css 定义：极简下就是 `--bg-grad`，玻璃档下多带氛围膜。
+  el.style.backgroundImage = 'var(--pg-fill, var(--bg-grad))';
   el.style.backgroundRepeat = 'no-repeat';
   el.style.backgroundSize = 'cover';
   if (shadow === 'right') {
@@ -2066,6 +2194,12 @@ function pgRunPair(top, bot, kTop, kBot, ms, name) {
 }
 
 function pgMotion(prev, name) {
+  // 底栏拖动刚落定（见 trkEnd）：内容已经滑到位了，这里再滑一遍就是
+  // 「滑到底又抖一下」。吃掉这一次。
+  if (typeof TRK !== 'undefined' && TRK.skip) {
+    if (TRK.skip === name) { TRK.skip = ''; return; }
+    TRK.skip = '';
+  }
   // 底部主 Tab 页面内容密度高，整页双层横移会同时栅格化卡片、阴影和背景，
   // 中低端 WebView 会掉帧并短暂露出底色。switchTab 已先用 pgOnly 显示目标页；
   // 主 Tab 直接落位，子页 push/pop 继续保留层级动效。
@@ -2102,6 +2236,9 @@ function pgMotion(prev, name) {
 
 function switchTab(name) {
   appLog('切到 ' + name);
+  // 底栏拖动还在跑就点了别的（或返回键）：先让它把手松开。
+  // 不收的话 trkAbort 永远等不到，两页会一直挂在 absolute 定位上。
+  if (typeof TRK !== 'undefined' && TRK.on) trkAbort();
   // 换页时关掉气泡：它是 fixed 定位的，页都换了它还悬在那儿，
   // 指着的却是上一个页面的行。
   if (typeof wtPopClose === 'function') wtPopClose();
@@ -2170,7 +2307,610 @@ function switchTab(name) {
 
   // 换页的动静：放在最后一行 —— 等这一页该画的都画完，动画第一帧就是完整内容。
   pgMotion(pgPrev, name);
+  // 玻璃档：新进来的这一页要重新判一次「滚过没有」（页头薄/厚两档）。
+  if (GLASS_ON) pgGlassSync($('page-' + name));
+  // 底栏镜片跟着 active 归位（点 tab、返回键、通知跳转都从这里过）。
+  if (typeof window.__hytSyncPill === 'function') window.__hytSyncPill();
 }
+
+/* ==================================================================
+   底栏拖动：按住横着拖，一格翻一页，内容跟着手心走（2026-12-03）
+   ==================================================================
+
+   用户：「底栏可以按住横着拖：拖一格翻一页，上面的内容跟着手心一起走，
+   松手才落定」。
+
+   六个要点，每一条都是踩过坑之后定下来的形状：
+
+   ① 拖动阶段（TRACK）元素就是手指 —— 位置每帧直接写 transform，
+      **不加缓动、不加时长**。加 transition 的话元素会落后手指一两帧，
+      看着像「拖着一块有重量的布」而不是「这块布就是我按的地方」。
+      也不走 CSS 变量：变量会继承，每改一次整棵子树都要重算样式。
+
+   ② 松手（RELEASE）交给弹簧，并把松手那一刻的速度当初始速度传进去。
+      只用距离判据的话，快速一甩和慢慢拖到同一个位置，手感一模一样。
+
+   ③ 落点就是「镜片停在那一格」，不掺速度。试过 Apple 那种动量投射
+      （`x + v/1000·d/(1-d)`），手指压在格线上快速抬起时会多跳一格 ——
+      比「甩不过去」更让人恼火，因为那是**它自己动的**。删掉。
+
+   ④ 到头用橡皮筋，不是硬停。拖到第一页还想往右，给一点阻尼的位移，
+      松手弹回来。「硬停」会让人以为手没被识别到。
+
+   ⑤ 中途能被抓住：弹簧还在跑的时候再按下去，起点读**屏幕上现在的位置**，
+      不读「上次落定在哪」。否则连着拖两下，第二下会先跳回去。
+
+   ⑥ 按下即对齐：手指第一次横向移动超过阈值时，先把内容从「当前页」
+      送到「手指按的那一格」（120ms），此后手指、镜片、选中格、页面
+      四者读同一个 `pos`。不对齐的话就是两套坐标系（镜片跟指尖的连续
+      坐标、内容跟「当前页 + 拖了几格」的整数坐标），整段手势里两者
+      差着几格。代价是最多差半格（吸附），不是像素级 1:1 —— 认了。
+
+   🔴 换算：底栏一格 = 一页。手指挪一格约 78px，内容走满一屏约 390px。
+      往右拖 = 往后翻，内容往左走。
+   🔴 只写 transform / opacity，绝不碰 width / margin / top。
+      改布局属性会触发重排，60 帧里每帧一次，低端机直接掉到 20 帧。
+*/
+
+const PG_SPRING_RESPONSE = 0.34;   // 秒。越小越脆，越大越绵
+const PG_RUBBER = 0.55;            // 越界阻尼
+
+const TRK = {
+  on: false,        // 是否正在接管（内容跟着走）
+  a: null, b: null, // 当前摆在屏幕上的两页（左、右）
+  ja: -1, jb: -1,   // 上面那两页各自是 TABS 的第几个
+  i0: -1,           // 锚点：这次手势以哪一页为 0
+  q: 0,             // 相对锚点走了几格（**不含**对齐补偿）
+  q0: 0,            // 手指刚按下时的 q
+  vis: 0,           // 对齐补偿（格）：按下瞬间临时加的那一份，120ms 归零
+  pos: 0, p: 0, x: 0, v: 0, v0: 0, w: 0,
+  raf: 0, visRaf: 0,
+  skip: '',         // 滑完之后要切到哪一页（让 pgMotion 别再滑一遍）
+  paint: null,      // 画镜片 + 换选中格
+  done: null,       // 弹簧落定后的收尾（镜片淡出）
+};
+
+/** 整页的宽度。用 `#app` 的 clientWidth 而不是 window.innerWidth ——
+ *  这个 App 在电脑浏览器里最宽 560px，用窗口宽度会让一格走过头。 */
+function trkWidth() {
+  const app = $('app');
+  return (app && app.clientWidth) || window.innerWidth || 0;
+}
+
+/** 橡皮筋：越界越远，位移增长越慢。`d` 是越界量，`dim` 是参照长度。 */
+function trkRubber(d, dim) {
+  if (!(d > 0) || !dim) return 0;
+  return (1 - 1 / (d * PG_RUBBER / dim + 1)) * dim;
+}
+
+/** 第 j 页在 q 这个位置上的横坐标。 */
+function trkAt(j, q) { return (j - TRK.i0 - q) * TRK.w; }
+
+/** 按 q 摆好两页（并顺手把不再需要的那页收掉）。
+ *
+ *  🔴 只摆「相邻两页」：q 落在 [i, i+1) 里时，屏幕上只可能有第 i 页和第 i+1 页。
+ *     五页全摆着滑，等于每帧合成五张高密度页面 —— 这就是为什么要夹 base。 */
+function trkLay(q) {
+  const n = TABS.length;
+  let base = Math.floor(q);
+  const lo = -TRK.i0;          // 左边最多退到第 0 页
+  const hi = n - 2 - TRK.i0;   // 右边最多剩一页（要有 jb = ja+1）
+  if (base > hi) base = hi;
+  if (base < lo) base = lo;
+  const ja = TRK.i0 + base, jb = ja + 1;
+  const ea = $('page-' + TABS[ja]), eb = $('page-' + TABS[jb]);
+  if (!ea || !eb) return;
+  const old = [TRK.a, TRK.b];
+  for (let i = 0; i < old.length; i++) {
+    const el = old[i];
+    if (el && el !== ea && el !== eb) {
+      el.style.transform = '';
+      pgRestore(el);
+      el.hidden = true;
+    }
+  }
+  // 🔴 换页这一帧先画内容再摆位置。反过来的话第一帧是一张空页面滑进来，
+  //    用户会看到「滑到一半才有东西」。
+  if (TRK.a !== ea) { primePage(TABS[ja]); pgLayer(ea, 6, false); }
+  if (TRK.b !== eb) { primePage(TABS[jb]); pgLayer(eb, 5, false); }
+  TRK.a = ea; TRK.b = eb; TRK.ja = ja; TRK.jb = jb;
+  ea.style.transform = 'translate3d(' + trkAt(ja, q).toFixed(2) + 'px,0,0)';
+  eb.style.transform = 'translate3d(' + trkAt(jb, q).toFixed(2) + 'px,0,0)';
+  TRK.q = q - TRK.vis;        // 存的是**不含补偿**的那份
+  TRK.pos = TRK.i0 + q;
+  TRK.p = TRK.pos;
+  TRK.x = -q * TRK.w;
+  if (TRK.paint) TRK.paint(TRK.pos);
+}
+
+/** 开始接管。`i` 是锚点那一页，`fromPos` 是「屏幕上现在停在哪一格」。 */
+function trkStart(i, fromPos) {
+  primeAround(i);
+  const el = $('page-' + TABS[i]);
+  const W = trkWidth();
+  if (!el || !W) return false;
+  // 弹簧还在跑就再按下：接着用，从当前 q 继续（见要点⑤）
+  if (TRK.on) {
+    cancelAnimationFrame(TRK.raf);
+    TRK.raf = 0;
+    TRK.q0 = TRK.q;
+    TRK.vis = 0;
+    return true;
+  }
+  TRK.on = true;
+  TRK.i0 = i; TRK.q = 0; TRK.q0 = 0; TRK.v = 0; TRK.w = W;
+  TRK.a = null; TRK.b = null; TRK.ja = -1; TRK.jb = -1;
+  const p0 = (fromPos == null || fromPos < 0) ? i : fromPos;
+  TRK.vis = p0 - i;
+  trkLay(TRK.vis);
+  return true;
+}
+
+/** 把对齐补偿从当前值走到 vT（默认 0），120ms。 */
+function trkAlign(ms, vT) {
+  const target = (vT == null) ? 0 : vT;
+  const from = TRK.vis;
+  const t0 = performance.now();
+  cancelAnimationFrame(TRK.visRaf);
+  const step = (now) => {
+    const t = Math.min(1, (now - t0) / ms);
+    const k = 1 - Math.pow(1 - t, 3);     // ease-out cubic
+    TRK.vis = from + (target - from) * k;
+    trkLay(TRK.q + TRK.vis);
+    if (t < 1) { TRK.visRaf = requestAnimationFrame(step); }
+    else { TRK.vis = target; TRK.visRaf = 0; trkLay(TRK.q + TRK.vis); }
+  };
+  TRK.visRaf = requestAnimationFrame(step);
+}
+
+/** 手指移动。`dx` 是相对按下点的位移（px），`cell` 是一格多宽（px）。 */
+function trkMove(dx, cell) {
+  if (!TRK.on || !cell) return TRK.q;
+  const W = TRK.w;
+  const qRaw = TRK.q0 + dx / cell;
+  const lo = -TRK.i0, hi = TABS.length - 1 - TRK.i0;
+  let q = qRaw + TRK.vis;
+  if (q > hi) q = hi + trkRubber((q - hi) * W, W) / W;
+  else if (q < lo) q = lo - trkRubber((lo - q) * W, W) / W;
+  trkLay(q);
+  return q;
+}
+
+/** 弹簧：把 q 拉到 qT，初速度 v0（格/秒）。 */
+function trkSpringTo(qT, v0, done) {
+  cancelAnimationFrame(TRK.raf);
+  const w0 = 2 * Math.PI / PG_SPRING_RESPONSE;
+  let q = TRK.q, v = v0, last = performance.now(), t0 = last;
+  const step = (now) => {
+    let dt = (now - last) / 1000;
+    last = now;
+    if (!(dt > 0)) dt = 1 / 60;
+    // 一帧切太长的（后台回来、掉帧）按 32ms 算：不夹的话积分一步跨过头，
+    // 弹簧会「啪」地跳到另一边，看着像瞬移。
+    if (dt > 0.032) dt = 0.032;
+    // 定步长积分子步：半隐式欧拉在 4ms 步长下足够稳，也不贵。
+    const n = Math.max(1, Math.ceil(dt / 0.004)), h = dt / n;
+    for (let k = 0; k < n; k++) {
+      v += (-w0 * w0 * (q - qT) - 2 * w0 * v) * h;
+      q += v * h;
+    }
+    trkLay(q);
+    const dq = 1.5 / TRK.w, dv = 120 / TRK.w;
+    if ((Math.abs(q - qT) < dq && Math.abs(v) < dv) || now - t0 > 1600) {
+      trkLay(qT);
+      TRK.v = 0;
+      if (done) done();
+      return;
+    }
+    TRK.v = v;
+    TRK.raf = requestAnimationFrame(step);
+  };
+  TRK.raf = requestAnimationFrame(step);
+}
+
+/** 松手。`vp` 是速度（格/毫秒），返回将要落定的下标。 */
+function trkRelease(vp, cell, done) {
+  if (!TRK.on) return TRK.i0;
+  const vq = vp * 1000;              // 格/毫秒 → 格/秒
+  TRK.v0 = vq;
+  cancelAnimationFrame(TRK.visRaf);
+  TRK.visRaf = 0;
+  // 松手时对齐动画可能还没跑完：把剩下的补偿折进 q，位置一点不变。
+  TRK.q += TRK.vis;
+  TRK.vis = 0;
+  let idx = Math.round(TRK.i0 + TRK.q);
+  idx = Math.max(0, Math.min(TABS.length - 1, idx));
+  trkSpringTo(idx - TRK.i0, vq, () => { done(idx); });
+  return idx;
+}
+
+/** 把拖动留下的一切清干净。
+ *
+ *  🔴 两页都要藏掉再单独恢复当前页。只藏 b 留 a 是假设「a 永远是当前页」——
+ *     q < 0 时 a 是**前一页**，于是 touchcancel 之后屏幕上剩下的就是前一页。 */
+function trkAbort() {
+  const a = TRK.a, b = TRK.b;
+  cancelAnimationFrame(TRK.raf); TRK.raf = 0;
+  cancelAnimationFrame(TRK.visRaf); TRK.visRaf = 0;
+  TRK.on = false; TRK.a = null; TRK.b = null;
+  TRK.ja = -1; TRK.jb = -1; TRK.i0 = -1;
+  TRK.q = 0; TRK.q0 = 0; TRK.vis = 0; TRK.v = 0; TRK.v0 = 0;
+  TRK.pos = 0; TRK.p = 0; TRK.x = 0;
+  [a, b].forEach((el) => {
+    if (!el) return;
+    el.style.transform = '';
+    pgRestore(el);
+    el.hidden = true;
+  });
+  const cur = $('page-' + CUR_PAGE);
+  if (cur) { cur.style.transform = ''; pgRestore(cur); cur.hidden = false; }
+  const app = $('app');
+  if (app) app.classList.remove('pg-run');
+}
+
+/** 弹簧落定：切到目标页。 */
+function trkEnd(idx) {
+  const name = (idx >= 0 && TABS[idx] !== CUR_PAGE) ? TABS[idx] : '';
+  if (TRK.done) TRK.done(idx);
+  trkAbort();
+  if (name) {
+    TRK.skip = name;      // 已经滑到了，别再滑一遍
+    switchTab(name);
+  } else {
+    pgOnly(CUR_PAGE);
+  }
+}
+
+/* ---------------- 预渲染：拖过来的时候要有内容 ---------------- */
+
+/** 已经画过的页。画过就不再画 —— 预渲染是「提前把没画过的画一遍」，
+ *  不是「每次拖动都重画五页」。 */
+const PRIMED = new Set();
+const PRIME_MS = Object.create(null);
+
+/** 画一页。返回是否真画了。
+ *
+ *  🔴 预渲染**只许「画」，不许「取数」**。这里调的几个 render 都只读本机
+ *     缓存和已有状态，不会打网络 —— 一旦有网络调用，用户拖到一半就变成
+ *     「等一个请求」，而且切过去之后那个 render 还会再画一遍。
+ *  🔴 当前页不碰：重画正在看的课表会让它闪一下。 */
+function primePage(name) {
+  if (!name || PRIMED.has(name)) return false;
+  if (name === CUR_PAGE) { PRIMED.add(name); return false; }
+  if (TABS.indexOf(name) < 0) return false;
+  const t0 = performance.now();
+  try {
+    if (name === 'campus') renderCampus();
+    else if (name === 'wiki') renderWikiPage();
+    else if (name === 'me') renderMe();
+    else if (name === 'exams') { renderExamView(); renderExams(); renderGrades(); }
+    else if (name === 'schedule') renderSchedule();
+    else return false;
+  } catch (e) {
+    appLog('预渲染失败 ' + name + ' ' + e);
+    return false;
+  }
+  PRIMED.add(name);
+  PRIME_MS[name] = Math.round(performance.now() - t0);
+  return true;
+}
+
+/** 画 i 这一页和它左右两页。
+ *
+ *  这个函数在 trkStart 里调 —— 也就是「手指刚按下、还没定轴」的那几十毫秒，
+ *  正好用上，用户真拖过去时内容已经在了。 */
+function primeAround(i) {
+  if (!(i >= 0) || i >= TABS.length) return;
+  primePage(TABS[i]);
+  if (i > 0) primePage(TABS[i - 1]);
+  if (i < TABS.length - 1) primePage(TABS[i + 1]);
+}
+
+/** 空闲分片预热。
+ *
+ *  🔴 首屏优先：起步推迟 2 秒，别跟课表、闹钟、查更新抢那点时间。
+ *  🔴 一次只画一页，两页之间留 600ms —— 五页一起画会把主线程占满几百毫秒，
+ *     用户正是在那几百毫秒里滑了几下，那就成了「一打开就卡」。
+ *  🔴 requestIdleCallback 必须带 timeout：不带的话，一直有活干的页面
+ *     永远不会 idle，预热永远不发生（quicklink 上踩过这条）。 */
+function primeSchedule() {
+  let i = 0;
+  const step = () => {
+    while (i < TABS.length && PRIMED.has(TABS[i])) i++;
+    if (i >= TABS.length) return;
+    primePage(TABS[i]);
+    i++;
+    setTimeout(step, 600);
+  };
+  setTimeout(step, 2000);
+}
+
+/* ---------------- 手势 ---------------- */
+
+/** 把底栏那一层接上拖动。
+ *
+ *  🔴 只挂一次。switchTab 不重建 tabbar，所以这里在脚本顶层挂 ——
+ *     和那些 `.tab` 的 click 监听排在一起。 */
+function attachTabDrag() {
+  const bar = document.querySelector('.tabbar');
+  if (!bar) return;
+  const tabs = Array.prototype.slice.call(bar.querySelectorAll('.tab'));
+  if (tabs.length < 2) return;
+
+  // 镜片：拖动时跟着手指走的那团光。它是**独立一层**，不是某个 tab 的背景 ——
+  // 做成 tab 的伪元素，它就只能待在那一格里，而手指停在两格中间时
+  // 镜片也得停在两块中间（见上面 PG_PILL 的注释）。
+  let pill = bar.querySelector('.tab-pill');
+  if (!pill) {
+    pill = document.createElement('i');
+    pill.className = 'tab-pill';
+    pill.setAttribute('aria-hidden', 'true');
+    bar.appendChild(pill);
+  }
+
+  let pillW = 0;
+  const pillWidth = () => (pillW || (pillW = pill.offsetWidth || 56));
+
+  const clampPos = (p) => Math.max(0, Math.min(tabs.length - 1, p));
+
+  /** 一格多宽（CSS px）。🔴 用 clientWidth / 格数，不用
+   *  getBoundingClientRect().width —— 外层若被 transform: scale 过，
+   *  rect 是**变换之后**的宽度，镜片会落到 68% 的位置上。 */
+  const stepW = () => (bar.clientWidth || 0) / tabs.length;
+
+  /** 第 p 格（可以带小数）的中心，相对 bar 左缘。 */
+  const centerAt = (p) => {
+    const w = stepW();
+    return tabs[0].offsetLeft + (clampPos(p) + 0.5) * w;
+  };
+
+  const paintAt = (cx) => {
+    pill.style.transform = 'translate3d(' + Math.round(cx - pillWidth() / 2) + 'px,0,0)';
+  };
+
+  // 按下点落在第几格
+  const idxAt = (x) => {
+    const r = bar.getBoundingClientRect();
+    const w = r.width / tabs.length;
+    if (!w) return -1;
+    const i = Math.floor((x - r.left) / w);
+    return (i < 0 || i >= tabs.length) ? -1 : i;
+  };
+
+  let actNow = -1;
+  const markActive = (i) => {
+    tabs.forEach((b, k) => b.classList.toggle('active', k === i));
+  };
+
+  /** 镜片滑到第 i 格再淡出。
+   *  🔴 顺序不能反：先挂 transition、再摆位置、最后摘 `.on`。
+   *     先摘 `.on` 的话镜片在 transition 生效之前就没了 —— 用户看到的是
+   *     「松手，光团消失，然后什么都没发生」，那一格像是自己亮起来的。 */
+  const slideOut = (i) => {
+    pill.style.transition = 'transform .2s cubic-bezier(.32,.72,0,1), opacity .18s linear';
+    paintAt(centerAt(i));
+    pill.classList.remove('on');
+    setTimeout(() => { pill.style.transition = ''; }, 230);
+  };
+
+  // 拖动结束后镜片滑到落点、淡出
+  TRK.done = (i) => { slideOut(i); };
+  // 每帧：镜片跟着 pos 走，选中格跟着换
+  TRK.paint = (p) => {
+    paintAt(centerAt(p));
+    const k = Math.round(clampPos(p));
+    if (k !== actNow) { markActive(k); actNow = k; }
+  };
+
+  // 手势状态
+  let sx = 0, sy = 0, dx = 0, dy = 0;
+  let axis = '';          // '' = 还没判方向，'x' = 横着拖，'y' = 竖着滚
+  let tracked = false;    // 是否已交给 TRK
+  let from = -1, to = -1;
+  let act0 = null;        // 按下那一刻的选中态快照
+  let page = null, top0 = 0;
+  let cell = 0;
+  let lx = 0, lt = 0, vp = 0, vy = 0;
+  let cw = 0;             // 竖着滚时累计的像素
+  let eatClick = 0;       // 拖完之后浏览器还会补一个 click，这段时间里吃掉它
+  let glide = 0;
+
+  /** 这一页的滚动容器（竖拖时用）。 */
+  const scrollEl = () => {
+    const pg = $('page-' + CUR_PAGE);
+    return pg ? pg.querySelector('.scroll') : null;
+  };
+
+  /** 还原选中格。
+   *  🔴 用按下那一刻的快照还原，不能拿 `from` 反推：二级页亮的是**父级**
+   *     那一格（例如「设置」亮的是「我的」），反推会把高亮挪错地方。 */
+  const restoreActive = () => {
+    if (!act0) return;
+    tabs.forEach((b, k) => b.classList.toggle('active', !!act0[k]));
+    actNow = -1;
+  };
+
+  // 竖向拖动松手后的惯性
+  const glideStart = (el, v) => {
+    cancelAnimationFrame(glide);
+    let sp = v;
+    const step = () => {
+      if (!el || Math.abs(sp) < 0.02) return;
+      el.scrollTop -= sp * 16;
+      sp *= 0.94;
+      glide = requestAnimationFrame(step);
+    };
+    glide = requestAnimationFrame(step);
+  };
+
+  bar.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    sx = t.clientX; sy = t.clientY; dx = 0; dy = 0;
+    axis = ''; tracked = false;
+    from = to = idxAt(t.clientX);
+    act0 = tabs.map((b) => b.classList.contains('active'));
+    actNow = -1;
+    page = scrollEl();
+    top0 = page ? page.scrollTop : 0;
+    cell = bar.getBoundingClientRect().width / tabs.length;
+    lx = t.clientX; lt = performance.now(); vp = 0; vy = 0; cw = 0;
+    cancelAnimationFrame(glide);
+    // 手指刚按下：镜片先收起来。等真开始横拖了再让它出来 ——
+    // 直接「按一下就亮」会让人以为已经翻页了。
+    // 🔴 只用 class 控制可见性，不写内联 opacity：内联会盖掉 .on，之后
+    //    再加 class 也亮不起来（这是最容易写出「拖了没反应」的地方）。
+    if (!TRK.on) {
+      pill.style.transition = 'none';
+      pill.classList.remove('on');
+    }
+  }, { passive: true });
+
+  // 🔴 passive: false —— 竖着滚的时候要 preventDefault 才能自己控制惯性；
+  //    横着拖的时候也要拦掉浏览器的横向手势。passive 的话两个都做不到。
+  bar.addEventListener('touchmove', (e) => {
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    dx = t.clientX - sx;
+    dy = t.clientY - sy;
+
+    // 6px 之内不判方向：手指按下时总有一点抖动，太早判会把「点一下」
+    // 当成「开始拖」，于是点击变成取消。
+    if (!axis) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      // 1.15 的偏置：稍有斜度的横拖仍然算横拖（用户是要翻页，不是要滚动）
+      axis = Math.abs(dx) > Math.abs(dy) * 1.15 ? 'x' : 'y';
+      if (axis === 'x') {
+        bar.classList.add('tab-drag');
+        pill.style.transition = 'none';
+        pill.classList.add('on');
+        // 锚点 = 当前页。用户是按着「现在这一页」开始拖的，
+        // 不是按着「手指按到的那一格」—— 手指可能按在两格中间。
+        const anchor = TABS.indexOf(CUR_PAGE);
+        const rr = bar.getBoundingClientRect();
+        // 手指相对「第 0 格中心」的偏移，单位是格。**可以是负数** ——
+        // bar 有 10px 外边距，按在最左缘时它算出来是 -.xx。
+        const pNow = (t.clientX - rr.left) / (rr.width / tabs.length) - 0.5;
+        const want = clampPos(Math.round(pNow));
+        const caught = TRK.on;
+        const fromPos = caught ? (TRK.i0 + TRK.q + TRK.vis) : anchor;
+        if (!pgQuiet() && want >= 0 &&
+            (caught || (anchor >= 0 && $('page-' + CUR_PAGE))) &&
+            trkStart(caught ? TRK.i0 : want, fromPos)) {
+          tracked = true;
+          // 重新以手指当前点为起点，并从「原来停的那一格」对齐到「手指那一格」
+          sx = t.clientX; sy = t.clientY; dx = 0; dy = 0;
+          trkAlign(120, pNow - TRK.i0);
+        }
+      } else {
+        page = scrollEl();
+        top0 = page ? page.scrollTop : 0;
+      }
+    }
+
+    if (axis === 'x') {
+      e.preventDefault();
+      if (tracked) {
+        const now = performance.now();
+        const dt = Math.max(1, now - lt);
+        vp = (t.clientX - lx) / dt / cell;   // 格/毫秒
+        lx = t.clientX; lt = now;
+        trkMove(dx, cell);
+      } else {
+        // 没接管（减少了动效、或者动画接口不支持）：退到「只动镜片」
+        paintAt(t.clientX);
+        to = idxAt(t.clientX);
+        if (to >= 0 && to !== actNow) { markActive(to); actNow = to; }
+      }
+      return;
+    }
+
+    if (axis === 'y') {
+      e.preventDefault();
+      if (!page) return;
+      const now = performance.now();
+      const dt = Math.max(1, now - lt);
+      const ddy = dy - cw;
+      cw = dy;
+      vy = ddy / dt;      // px/ms
+      lx = t.clientX; lt = now;
+      page.scrollTop = top0 - dy;
+    }
+  }, { passive: false });
+
+  const end = () => {
+    bar.classList.remove('tab-drag');
+    let willSwitch = false;
+
+    if (TRK.on) {
+      // 速度太小的（手指停在半路）当成 0，别让最后一帧的抖动决定落点
+      const v = Math.abs(vp) < 0.0008 ? 0 : vp;
+      const idx = trkRelease(v, cell, (ii) => trkEnd(ii));
+      willSwitch = (idx >= 0 && TABS[idx] !== CUR_PAGE);
+      if (!willSwitch) restoreActive();
+    } else if (axis === 'x' && to >= 0 && to !== from) {
+      // 没接管的那条路：镜片跑到了别的格子，松手就真切换
+      switchTab(tabs[to].dataset.tab);
+      willSwitch = true;
+    } else {
+      restoreActive();
+      if (axis === 'y' && page) {
+        if (Math.abs(vy) > 0.25) glideStart(page, vy * 16);
+      }
+    }
+
+    // 没接管的那条路（其实只有「减少了动效」才走得到）：镜片滑回落点再淡出。
+    if (!willSwitch && !TRK.skip && from >= 0) {
+      if (axis === 'x' && !TRK.on) slideOut(from);
+      else pill.classList.remove('on');
+    }
+
+    axis = ''; tracked = false;
+    // 拖完之后浏览器一定还会补一个 click（手指抬起的位置正好是个 tab）。
+    // 那个 click 会让 switchTab 再跑一遍 —— 用户会看到「已经滑到了，
+    // 又滑一次」。所以在这 420ms 里把 click 吃掉。
+    eatClick = Date.now();
+  };
+
+  bar.addEventListener('touchend', end);
+  bar.addEventListener('touchcancel', () => {
+    bar.classList.remove('tab-drag');
+    cancelAnimationFrame(glide);
+    pill.classList.remove('on');
+    pill.style.transition = '';
+    if (TRK.on) trkAbort();
+    restoreActive();
+    axis = ''; tracked = false;
+  });
+
+  // 捕获阶段吃掉拖完补发的那个 click（见 end 末尾）
+  bar.addEventListener('click', (e) => {
+    if (Date.now() - eatClick < 420) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+  }, true);
+
+  // 切页之后镜片跟着 active 走（点 tab、返回键、通知跳转都要跟上）
+  // 用一个小的观察者不行 —— 会跟 trkLay 打架。这里只在「没在拖」的时候补位。
+  const syncPill = () => {
+    if (TRK.on) return;
+    const i = TABS.indexOf(CUR_PAGE);
+    if (i < 0) return;
+    // 只是把它挪到正确的那一格上备着；看不看得见由 .on 说了算。
+    pill.classList.remove('on');
+    paintAt(centerAt(i));
+  };
+  window.__hytSyncPill = syncPill;
+  // 尺寸变了要重新算（横竖屏、分屏）
+  window.addEventListener('resize', () => { pillW = 0; if (!TRK.on) syncPill(); });
+  // 首次进来先把镜片摆到当前页（透明态，只在拖动时露出来）
+  syncPill();
+}
+
+/* 挂在脚本顶层：tabbar 不会重建，挂一次就够（见 attachTabDrag 上面那段）。 */
+attachTabDrag();
+
 document.querySelectorAll('.tab').forEach((b) => {
   b.addEventListener('click', () => switchTab(b.dataset.tab));
 });
@@ -6899,6 +7639,7 @@ function renderSettingsPage() {
     ['light', '浅色'], ['dark', '深色'], ['system', '跟随系统'],
   ];
   const theme = THEME_MODES.includes(CFG.theme) ? CFG.theme : 'system';
+  const ui = uiStyleNow();
   const body = $('settingsBody');
   if (body) {
     body.innerHTML =
@@ -6910,6 +7651,25 @@ function renderSettingsPage() {
         (theme === value ? ' aria-pressed="true"' : ' aria-pressed="false"') +
         '>' + label + '</button>').join('') +
       '</div>' +
+      // 界面风格（2026-12-03）。三颗缩略图而不是三个词 —— 用户要判断的是
+      // 「这三种分别长什么样」，光看名字看不出来。缩略图里塞的是一条页头、
+      // 两张卡、一条底栏，就是这个 App 一屏的结构。
+      // 🔴 紧跟在「颜色」后面：这两件事是一起定的（明暗 + 材质），
+      //    中间夹别的段，用户会以为界面风格管的是别处。
+      '<h2 class="set-gap">界面风格</h2>' +
+      '<p class="sub">只换玻璃的厚薄，不换颜色。选了立刻生效。</p>' +
+      '<div class="uish" role="radiogroup" aria-label="界面风格">' +
+      UI_CHOICES.map(([v, name, desc]) => '<button type="button" class="uiopt' +
+        (ui === v ? ' on' : '') + '" data-ui-choice="' + v + '"' +
+        ' role="radio" aria-checked="' + (ui === v ? 'true' : 'false') + '">' +
+          '<span class="uiopt-sw" aria-hidden="true"><i class="uis-bar"></i>' +
+            '<i class="uis-card"></i><i class="uis-card"></i><i class="uis-tab"></i></span>' +
+          '<span class="uiopt-tx"><b>' + name + '</b><em>' + desc + '</em></span>' +
+        '</button>').join('') +
+      '</div>' +
+      // 这句不是免责声明，是回答「为什么不更透一点」——用户看到卡片半透
+      // 一定会想要「再透点」，先把代价说在前面。
+      '<p class="tip note">卡片保持实色：课表一屏几十格，每格都上背景模糊会卡，字也会发灰。</p>' +
       // 课表：没绑定教务的时候「我的」里那一整块是 hidden 的，缓存下来的课表
       // 就成了改不了时间的死数据 —— 作息放在这里，登录与否都能调。
       '<h2 class="set-gap">课表</h2>' +
@@ -6930,11 +7690,24 @@ function renderSettingsPage() {
         renderSettingsPage();
       });
     });
+    body.querySelectorAll('[data-ui-choice]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const v = String(button.dataset.uiChoice || '');
+        CFG.uiStyle = UI_STYLES.indexOf(v) >= 0 ? v : '';
+        store.set(KEY.settings, CFG);
+        applyUI();
+        renderSettingsPage();
+      });
+    });
     const setTimes = body.querySelector('#setTimes');
     if (setTimes) setTimes.addEventListener('click', openTimesSheet);
   }
   const hint = $('meTheme');
-  if (hint) hint.textContent = THEME_LABELS[theme] || '跟随系统';
+  if (hint) {
+    // 这一行现在同时说两件事：颜色 + 风格。极简时不带风格那半句 ——
+    // 「跟随系统 · 极简」读起来像两个都要管，而极简就是「没换风格」。
+    hint.textContent = (THEME_LABELS[theme] || '跟随系统') + (ui ? (' · ' + UI_LABELS[ui]) : '');
+  }
 }
 
 function renderMe() {
@@ -7697,6 +8470,16 @@ function autoBootSync() {
     autoRepaint();
   } else if (cfgOn && !javaOn) {
     autoPush();
+  }
+  // 「打开时补做」那一位也要跟着原生走（2026-12-03）。
+  // 🔴 它和上面那两个开关不是一回事：那两个是「系统到点跑」，它默认就开着。
+  //    所以只在**原生明确说关**的时候才往本地写 —— 不然每次开机都会把
+  //    一个默认值当成用户的选择推回去，而 apply 又是「值没变不重排」，
+  //    写回去也不会报错，只会让人以为开关被自己关过。
+  if (typeof st.kickOn === 'boolean' && st.kickOn === false && c.kickOn !== false) {
+    c.kickOn = false;
+    store.set(KEY.settings, CFG);
+    autoRepaint();
   }
 }
 
@@ -17586,6 +18369,10 @@ function autoCfg() {
   if (typeof a.cxOn !== 'boolean') a.cxOn = false;
   if ([60, 120, 240].indexOf(a.cxMin) < 0) a.cxMin = 120;
   if (typeof a.wtOn !== 'boolean') a.wtOn = false;
+  // 「打开 App 时顺手补一下」（2026-12-03，默认开）。
+  // 🔴 默认开是有理由的：它的触发源是用户自己打开 App 那一下，不是系统
+  //    在后台擅自醒来 —— 和 wtOn（默认关）是两回事，不能共用一个默认值。
+  if (typeof a.kickOn !== 'boolean') a.kickOn = true;
   return a;
 }
 
@@ -17719,6 +18506,15 @@ function openAutoSheet() {
         '<button class="switch' + (a.wtOn ? ' on' : '') + '" id="acWt" role="switch" ' +
         'aria-checked="' + (a.wtOn ? 'true' : 'false') + '" aria-label="积分任务"></button>' +
       '</div>' +
+      // 2026-12-03：单独一行「打开时补做」。它和上面那颗不是一件事 ——
+      // 上面那颗是「系统到点自己跑」（默认关，要用户在系统里放行后台），
+      // 这一颗是「我打开了 App，顺手把今天欠的补上」（默认开，不需要任何放行）。
+      // 两颗共用一颗开关的话，新装的人永远看不到这个功能。
+      '<div class="setrow">' +
+        '<span class="sk">打开时补做</span>' +
+        '<button class="switch' + (a.kickOn ? ' on' : '') + '" id="acKick" role="switch" ' +
+        'aria-checked="' + (a.kickOn ? 'true' : 'false') + '" aria-label="打开时补做"></button>' +
+      '</div>' +
     '</div>' +
     // 用户 2026-11-09：不要「每天几点」了 ——
     //   「会记忆当天的完成情况，没完成的话后台随时都能做，做完后当天就记为完成」。
@@ -17747,9 +18543,16 @@ function openAutoSheet() {
     // 用户原话：「底部一堆啰嗦的文字和重复的按钮，把按钮变成一个」——
     // 两颗一样大的按钮并排，看起来像「两个都要点」。这里只留一颗，
     // 试跑退成链接：它本来就是「现在就想看」的人才会点的东西。
-    (canRun && a.wtOn
+    // 2026-12-03 用户：「自动检查不再往通知栏弹，只有你自己点『现在试一次』
+    // 才收到结果」。这句话必须写在这儿 —— 不写的话，用户跑完一轮看不见通知，
+    // 会以为功能坏了，转头去翻系统通知设置（那里什么都翻不到，因为它本来就没发）。
+    (canRun && (a.wtOn || a.kickOn)
       ? '<p class="tip note acrun"><button class="linkbtn" id="acRunNow">' +
-        '现在试一次</button></p>'
+        '现在试一次</button>' +
+        // 🔴 这句跟着**按钮**走，不跟着 wtOn 走：按钮出现就说明「手点这一下
+        //    会发通知、其余自动跑的一律不发」，和用户开没开定时那一颗无关。
+        '<span class="acrun-note">只有这一下会发通知</span>' +
+        '</p>'
       : '') +
     autoHistHtml(st.hist) +
     '<div class="sheetbtns">' +
@@ -17793,6 +18596,9 @@ function openAutoSheet() {
   };
   sw('acCx', 'cxOn');
   sw('acWt', 'wtOn');
+  // 「打开时补做」不动排程（它只是一个门槛，见 Auto.apply），
+  // 所以点它不会重排系统里的任务 —— 用户不会因此把计时器清零。
+  sw('acKick', 'kickOn');
 
   if ($('acCxSeg')) {
     $('acCxSeg').querySelectorAll('.seg-btn').forEach((b) => {
@@ -18254,6 +19060,10 @@ const FEATS = [
   /* 2026-12-01：用户「和趣智校园一样，增加新的胶囊按钮」。
      三颗 ⇒ `flex: 1 1 0` 三等分，仍然一行 CSS 都不用加。 */
   { id: 'wash', name: '胖乖生活' },
+  /* 2026-12-03：取快递。
+     四颗 ⇒ 超过 FEAT_FIT_MAX，选择条自动改成「按内容宽 + 横滑」
+     （`.featseg[data-many]`），仍然不用改 CSS。 */
+  { id: 'parcel', name: '取快递' },
 ];
 /** 最多并排几颗。超过这个数就改成横向滑动（用户 2026-11-29 的规矩）。 */
 const FEAT_FIT_MAX = 3;
@@ -18319,6 +19129,7 @@ function setFeat(id) {
   // 胶囊点选、键盘左右、启动兜底三条路都从这里过。
   qzMaybeRender();
   washMaybeRender();
+  parcelMaybeRender();
 }
 if ($('featSeg')) {
   $('featSeg').addEventListener('keydown', (e) => {
@@ -19214,6 +20025,243 @@ function washMaybeRender() {
   // 那是同步的 Keystore 解密，能按住主线程 —— 同趣智校园那条教训。
   nextPaint().then(renderWash);
 }
+
+/* ---------------- 取快递（2026-12-03） ----------------
+ * 用户：「新增取快递：驿站发来的短信 / 微信推送里的取件码自动收进 App，
+ * 一屏看码和柜口号；拼多多、菜鸟身份码直达，驿站出库点一下就到官方那一页」。
+ *
+ * 分工很清楚：
+ *   · 收码、存码、认码 —— 全在原生（ParcelListener → ParcelCapture → ParcelParse
+ *     → ParcelStore）。取件码是「能直接拿到别人包裹」的东西，不进任何接口、
+ *     不落日志、不上报，只在手机上那一份 SharedPreferences 里。
+ *   · 这一块只负责：读出来、画出来、标已取、跳官方 App。自己不联网。
+ *
+ * 🔴 为什么每次都重读、不缓存：取件码可能就在刚才那几分钟里到的。缓存一下
+ *    就是「明明收到了却看不见」，而这个页面的全部价值就是「现在有个码」。
+ * 🔴 为什么要问 parcelNotifOn：通知使用权没开的时候系统**根本不会调用**
+ *    我们的监听服务 —— 不报错、不崩溃、不提示。不问的话用户对着一屏
+ *    「暂无」自己猜，而其实只是少点了一个开关。
+ */
+
+/** 原生那边有没有这套接口。网页版（没有 Android 对象）就整块说清。 */
+function pcAvail() {
+  return !!(window.Android && typeof Android.parcelList === 'function');
+}
+
+/** 读全量列表。读不到就当空数组 —— 别让一条坏数据把整页打不开。 */
+function pcRead() {
+  if (!pcAvail()) return [];
+  try {
+    const arr = JSON.parse(Android.parcelList() || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function pcEsc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** 时间怎么显示。
+ *
+ *  🔴 不写「3 天前」：取件有期限（一般 3~7 天不取就退回），要看得见**具体日期**
+ *     才能判断还来不来得及。今天只给时分（看了就知道是刚到的），往前给月日。 */
+function pcWhen(ts) {
+  const t = Number(ts) || 0;
+  if (!t) return '';
+  const d = new Date(t);
+  const now = new Date();
+  const two = (n) => (n < 10 ? '0' : '') + n;
+  const hm = two(d.getHours()) + ':' + two(d.getMinutes());
+  if (d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate()) {
+    return '今天 ' + hm;
+  }
+  if (d.getFullYear() === now.getFullYear()) {
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+  }
+  return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+}
+
+/** 一条记录画成一行。
+ *
+ *  🔴 取件码和柜口号是**两个东西**，必须分开显示：码是给店员 / 柜机输的，
+ *     柜口号（S21、I14）是告诉你去哪个柜子拿。合成一行会看错。
+ *  🔴 一条短信可能给两个码（菜鸟两个包裹：「请凭4-3-5055，4-4-4065到…」），
+ *     所以优先读 codes 数组；老记录只有 code，退回单值。 */
+function pcRow(x, isDone) {
+  const o = x || {};
+  const codes = (Array.isArray(o.codes) && o.codes.length)
+    ? o.codes.filter(Boolean)
+    : (o.code ? [o.code] : []);
+  const cell = o.cell || '';
+  const site = o.site || '';
+  const brand = o.brand || '快递';
+  const head = codes.length
+    ? '<span class="pci-codes">' +
+        codes.map((c) => '<span class="pci-code">' + pcEsc(c) + '</span>').join('') +
+      '</span>' +
+      (cell ? '<span class="pci-cell">' + pcEsc(cell) + '</span>' : '')
+    : '<span class="pci-code pci-nocode">通知里没有码</span>';
+  const sub = [brand, site, pcWhen(o.ts)].filter(Boolean).map(pcEsc).join(' · ');
+  return '<div class="pci' + (isDone ? ' is-done' : '') + '">' +
+      '<div class="pci-hd">' + head +
+        '<span class="pci-act">' +
+          (isDone ? '' : '<button class="pci-del" data-id="' + pcEsc(o.id) + '">删掉</button>') +
+          '<button class="pci-ok" data-id="' + pcEsc(o.id) + '">' +
+            (isDone ? '撤销' : '已取') +
+          '</button>' +
+        '</span>' +
+      '</div>' +
+      '<div class="pci-sub">' + (sub || '&nbsp;') + '</div>' +
+    '</div>';
+}
+
+/** 画整块。每次进来都重读。 */
+function pcLoad() {
+  const todo = $('pcTodo');
+  const done = $('pcDone');
+  const perm = $('pcPerm');
+  if (!todo || !done) return;
+
+  if (!pcAvail()) {
+    if (perm) perm.hidden = true;
+    todo.innerHTML = '<div class="card pcempty">这个版本看不了取件码。<br>' +
+      '它要能读完系统通知，只有装了安卓 App 才有这个能力。</div>';
+    done.innerHTML = '';
+    return;
+  }
+
+  let on = false;
+  try { on = !!Android.parcelNotifOn(); } catch (e) { on = false; }
+  if (perm) perm.hidden = on;
+
+  const items = pcRead().slice().sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+  const pend = items.filter((x) => !x.done);
+  const got = items.filter((x) => x.done);
+
+  todo.innerHTML = pend.length
+    ? '<div class="card pclist">' + pend.map((x) => pcRow(x, false)).join('') + '</div>'
+    : '<div class="card pcempty">' +
+        (on
+          ? '现在没有待取的快递。<br>驿站一发短信，码就会出现在这里。'
+          : '还没有收到取件码。<br>把上面的通知使用权打开，之后自动收。') +
+      '</div>';
+
+  done.innerHTML = got.length
+    ? '<div class="card pclist pcdonelist">' +
+        '<button class="row tap" id="pcDoneToggle" aria-expanded="false" aria-controls="pcDoneBox">' +
+          '<span class="k">已取</span>' +
+          '<span class="rowend"><span class="v muted">' + got.length + ' 条</span>' +
+            '<svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>' +
+          '</span>' +
+        '</button>' +
+        '<div id="pcDoneBox" hidden>' +
+          got.map((x) => pcRow(x, true)).join('') +
+          '<button class="row tap" id="pcClear"><span class="k">清空已取</span></button>' +
+        '</div>' +
+      '</div>'
+    : '';
+
+  // 已取那一段默认收起：这一页的主语是「待取」，已取是查账用的。
+  const tog = $('pcDoneToggle');
+  if (tog) {
+    tog.addEventListener('click', () => {
+      const box = $('pcDoneBox');
+      if (!box) return;
+      box.hidden = !box.hidden;
+      tog.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
+      tog.classList.toggle('open', !box.hidden);
+    });
+  }
+  const clr = $('pcClear');
+  if (clr) {
+    clr.addEventListener('click', () => {
+      try { Android.parcelClearDone(); } catch (e) {}
+      pcLoad();
+    });
+  }
+
+  document.querySelectorAll('#featParcel .pci-ok').forEach((b) => {
+    b.addEventListener('click', () => {
+      const isDone = b.closest('.pci') && b.closest('.pci').classList.contains('is-done');
+      try { Android.parcelDone(b.dataset.id, !isDone); } catch (e) {}
+      pcLoad();
+    });
+  });
+  document.querySelectorAll('#featParcel .pci-del').forEach((b) => {
+    b.addEventListener('click', () => {
+      try { Android.parcelDel(b.dataset.id); } catch (e) {}
+      pcLoad();
+    });
+  });
+}
+
+/** 只在真的**看得见这一块**时才读。三道门和 qzMaybeRender / washMaybeRender 一样。 */
+function parcelMaybeRender() {
+  if (curFeat() !== 'parcel') return;
+  const pane = $('featParcel');
+  if (!pane || pane.hidden) return;
+  const page = $('page-campus');
+  if (page && page.hidden) return;
+  // 等这一帧画完再读：Android.parcelList() 是同步的 JSON 解析 + 文件读，
+  // 直接在这里调会让「点胶囊条」卡一下 —— 同趣智校园那条教训。
+  nextPaint().then(pcLoad);
+}
+
+/* ---- 绑定（只挂一次） ---- */
+(function bindParcel() {
+  const permGo = $('pcPermGo');
+  if (permGo) {
+    permGo.addEventListener('click', () => {
+      try { Android.parcelNotifSettings(); } catch (e) { toast('打不开系统设置'); }
+    });
+  }
+
+  document.querySelectorAll('#featParcel .pcbtn[data-entry]').forEach((b) => {
+    b.addEventListener('click', () => {
+      let ok = false;
+      try { ok = !!Android.parcelOpen(b.dataset.entry); } catch (e) { ok = false; }
+      if (!ok) toast('没打开：可能没装那个 App，或者版本太旧');
+    });
+  });
+
+  const addTog = $('pcAddToggle');
+  const addBox = $('pcAddBox');
+  if (addTog && addBox) {
+    addTog.addEventListener('click', () => {
+      addBox.hidden = !addBox.hidden;
+      addTog.setAttribute('aria-expanded', addBox.hidden ? 'false' : 'true');
+      if (!addBox.hidden) {
+        const t = $('pcAddText');
+        if (t) { try { t.focus(); } catch (e) {} }
+      }
+    });
+  }
+
+  const addGo = $('pcAddGo');
+  if (addGo) {
+    addGo.addEventListener('click', () => {
+      const t = $('pcAddText');
+      const msg = $('pcAddMsg');
+      const text = t ? String(t.value || '').trim() : '';
+      if (!text) { if (msg) msg.textContent = '先贴一条进来'; return; }
+      let why = '';
+      try { why = Android.parcelAdd(text) || ''; } catch (e) { why = '没存上'; }
+      if (msg) msg.textContent = why;
+      if (!why) {
+        if (t) t.value = '';
+        if (addBox) addBox.hidden = true;
+        if (addTog) addTog.setAttribute('aria-expanded', 'false');
+        pcLoad();
+      }
+    });
+  }
+})();
 
 /* ---- 账号管理那一侧 ---- */
 
@@ -20786,6 +21834,10 @@ async function boot() {
   autoBootSync();
   // 常用页预热：等首屏画完、也不跟查更新抢那点带宽（1.2 秒后）。
   setTimeout(() => { try { warmCommonPages(); } catch (e) { /* 预热失败不该影响启动 */ } }, 1200);
+  // 拖动底栏要「拖过来就有内容」，靠的是这几页的 DOM 已经画好（见 primePage）。
+  // 它自己会在 2 秒后才起步、每页之间停 600ms，所以放在这里只是**订阅**，
+  // 不占启动那一下。
+  setTimeout(() => { try { primeSchedule(); } catch (e) { /* 预热失败不该影响启动 */ } }, 1400);
   // 查更新（2026-11-24）：5 秒后，等首屏、课表、闹钟都排完，也不跟预热抢带宽。
   // 开关关着时 updAutoCheck 第一行就返回，这里不用再判断一遍。
   setTimeout(() => { updAutoCheck(); }, UPD_BOOT_DELAY_MS);

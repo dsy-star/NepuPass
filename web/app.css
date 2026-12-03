@@ -3163,6 +3163,10 @@ body::after {
    「重复的按钮」）。 */
 .acrun { text-align: right; margin: 10px 0 0; }
 .acrun .linkbtn { padding: 0; }
+/* 「现在试一次」旁边那句小字：只有手动这一下才发通知。
+   跟链接同一行、右对齐，字号比链接小一档，颜色比正文淡一档 —— 它是补充说明，
+   不是给人点的按钮，不能看着比链接还重。 */
+.acrun .acrun-note { margin-left: 8px; font-size: 12px; color: var(--sub); }
 
 /* 新版本提示里的更新内容。用淡色小圆点，不用序号：
    顺序不代表重要程度，写成 1. 2. 3. 反而暗示有优先级。 */
@@ -5841,3 +5845,494 @@ body::after {
 /* 说明块里复用关于页那颗 `.ab-tip`，但那里是 10px 外边距给「关于」卡用的，
    这里上下都要收紧一点，不然在列表末尾像多断了一段。 */
 .hlp-sec .ab-tip { margin: 10px 0 0; }
+
+/* ==================================================================
+   界面风格：极简 / 沉浸光感 / 液态玻璃（2026-12-03）
+   ==================================================================
+
+   🔴 默认档（极简）必须一条都不匹配。
+      下面每一段都以 `html[data-ui="…"]` 或 `html[data-mat="1"]` 开头，
+      而 `applyUI()` 在极简下会把这两个属性整个删掉 —— 于是这些规则
+      一条都不生效，0.3.0 原本的样子逐像素不变。
+
+   🔴 只动「表面」：页头、底栏、弹层、按钮的按压反馈。
+      卡片一律保持实色 —— 课表一屏几十格，每格都加一层背景模糊，
+      低端机滚动会掉到 5 帧，而且模糊过的字发灰。这一条是上游
+      （航院通 0.59.0）用几轮真机试出来的，不要为了「更透」去动它。
+
+   🔴 两套分的不是色相，是**厚度**：
+        沉浸光感 = 磨砂亚克力：卡面 .62、模糊 18px、饱和 150%
+        液态玻璃 = 清透透镜：  卡面 .40、模糊 24px、饱和 165%
+      同色相、同明度，只有「玻璃有多厚、多少光穿过去」不同。
+      写照成两种颜色就成了两套主题，用户切过去会觉得换了个 App。
+
+   🔴 别给整页铺渐变色块当「氛围」。液态玻璃只铺两团同色相的冷光，
+      不做均匀膜 —— 均匀膜会让每一块卡都浮在同一个色阶上，看着像塑料。
+   ================================================================== */
+
+/* ---------------- 沉浸光感 ---------------- */
+
+html[data-ui="immersive"] {
+  /* 材质参数：页头/底栏/弹层共用这一份 */
+  --m-blur: 18px;
+  --m-sat: 150%;
+  --m-rim: rgba(255, 255, 255, .58);      /* 上边缘那道光 */
+  --m-sheen: rgba(255, 255, 255, .20);    /* 斜向流光 */
+  --m-tint-rgb: 250, 252, 255;
+  --m-tint-a: .62;
+  --m-depth: 8px;
+
+  /* 卡面：乳白玻璃，但只到「能透出一点底色」为止 */
+  --card: rgba(255, 255, 255, .62);
+  --card-grad: linear-gradient(180deg, rgba(255,255,255,.82) 0%, rgba(255,255,255,.64) 56%, rgba(238,243,251,.60) 100%);
+  --card-line: rgba(16, 24, 40, .09);
+  --row-bg: rgba(255, 255, 255, .58);
+  --fill: rgba(255, 255, 255, .62);
+  --line: rgba(16, 24, 40, .10);
+  --rule: rgba(16, 24, 40, .07);
+  --shadow-card: inset 0 1px 0 rgba(255,255,255,.92), 0 0 0 1px rgba(16,24,40,.06),
+                 0 1px 2px rgba(16,24,40,.05), 0 12px 26px -16px rgba(16,24,40,.20);
+  --shadow-float: inset 0 1px 0 rgba(255,255,255,.80), 0 -4px 16px -12px rgba(16,24,40,.16),
+                  0 8px 20px -16px rgba(16,24,40,.20);
+  --shadow-raise: inset 0 1px 0 rgba(255,255,255,.90), 0 8px 24px -18px rgba(16,24,40,.24);
+
+  /* 底色：整页淡淡一层冷白，不是蓝 */
+  --bg: #eff3f9;
+  --bg-grad: linear-gradient(170deg, #fbfcfe 0%, #eff3f9 52%, #f4f7fb 100%);
+  /* 整页氛围膜：一团顶光 + 一层极淡的竖向染色 */
+  --m-aura: radial-gradient(1000px 620px at 62% -16%, rgba(96,132,190,.13), transparent 100%),
+            linear-gradient(180deg, rgba(96,132,190,.055) 0, rgba(96,132,190,.024) 52%, transparent 100%);
+}
+
+/* ---------------- 液态玻璃 ---------------- */
+
+html[data-ui="liquid"] {
+  --m-blur: 24px;
+  --m-sat: 165%;
+  --m-rim: rgba(255, 255, 255, .78);
+  --m-sheen: rgba(255, 255, 255, .36);
+  --m-tint-rgb: 252, 253, 255;
+  --m-tint-a: .40;
+  --m-depth: 12px;
+
+  --card: rgba(255, 255, 255, .40);
+  --card-grad: linear-gradient(155deg, rgba(255,255,255,.58) 0%, rgba(255,255,255,.42) 45%, rgba(238,243,253,.40) 100%);
+  --card-line: rgba(255, 255, 255, .52);
+  --row-bg: rgba(255, 255, 255, .30);
+  --fill: rgba(255, 255, 255, .34);
+  --line: rgba(16, 24, 40, .09);
+  --rule: rgba(16, 24, 40, .06);
+  --shadow-card: inset 0 1px 0 rgba(255,255,255,.92), inset 1px 0 0 rgba(255,255,255,.60),
+                 0 0 0 1px rgba(16,24,40,.055), 0 1px 3px rgba(16,24,40,.05),
+                 0 14px 28px -16px rgba(16,24,40,.18);
+  --shadow-float: inset 0 1px 0 rgba(255,255,255,.86), 0 -4px 18px -12px rgba(16,24,40,.14),
+                  0 10px 24px -16px rgba(16,24,40,.20);
+  --shadow-raise: inset 0 1px 0 rgba(255,255,255,.94), 0 10px 28px -18px rgba(16,24,40,.26);
+
+  --bg: #e9eef9;
+  --bg-grad: linear-gradient(170deg, #f7fafe 0%, #e9eef9 52%, #eef3fc 100%);
+  /* 只铺两团同色相冷光：左上偏亮、右下偏深，让「曲面」这个感觉出来 */
+  --m-aura: radial-gradient(1100px 900px at 84% -10%, rgba(96,132,190,.22), transparent 100%),
+            radial-gradient(950px 820px at -2% 108%, rgba(96,132,190,.14), transparent 100%);
+}
+
+/* ---------------- 深色（两档） ---------------- */
+
+html[data-theme="dark"][data-ui="immersive"] {
+  --m-rim: rgba(255, 255, 255, .16);
+  --m-sheen: rgba(255, 255, 255, .08);
+  --m-tint-rgb: 32, 38, 48;
+  --m-tint-a: .74;
+  --card: rgba(40, 46, 56, .78);
+  --card-grad: linear-gradient(180deg, rgba(48,55,66,.84) 0%, rgba(38,44,54,.80) 100%);
+  --card-line: rgba(255, 255, 255, .10);
+  --row-bg: rgba(255, 255, 255, .06);
+  --fill: rgba(255, 255, 255, .07);
+  --shadow-card: inset 0 1px 0 rgba(255,255,255,.06), 0 8px 18px -16px rgba(0,0,0,.7);
+  --shadow-float: inset 0 1px 0 rgba(255,255,255,.08), 0 -5px 14px -12px rgba(0,0,0,.6);
+  --bg: #10141a;
+  --bg-grad: linear-gradient(180deg, #161b22 0%, #10141a 38%, #10141a 100%);
+  --m-aura: radial-gradient(900px 560px at 62% -14%, rgba(96,132,190,.16), transparent 100%);
+}
+
+html[data-theme="dark"][data-ui="liquid"] {
+  --m-rim: rgba(255, 255, 255, .22);
+  --m-sheen: rgba(255, 255, 255, .12);
+  --m-tint-rgb: 24, 28, 36;
+  --m-tint-a: .56;
+  --card: rgba(34, 40, 50, .58);
+  --card-grad: linear-gradient(155deg, rgba(48,56,68,.66) 0%, rgba(30,36,46,.56) 60%, rgba(26,31,40,.56) 100%);
+  --card-line: rgba(255, 255, 255, .12);
+  --row-bg: rgba(255, 255, 255, .05);
+  --fill: rgba(255, 255, 255, .06);
+  --shadow-card: inset 0 1px 0 rgba(255,255,255,.10), 0 0 0 1px rgba(0,0,0,.30),
+                 0 10px 24px -18px rgba(0,0,0,.8);
+  --shadow-float: inset 0 1px 0 rgba(255,255,255,.12), 0 -6px 18px -12px rgba(0,0,0,.7);
+  --bg: #0c1016;
+  --bg-grad: linear-gradient(180deg, #121720 0%, #0c1016 38%, #0c1016 100%);
+  --m-aura: radial-gradient(1100px 900px at 84% -10%, rgba(96,132,190,.18), transparent 100%),
+            radial-gradient(950px 820px at -2% 108%, rgba(96,132,190,.10), transparent 100%);
+}
+
+/* ---------------- 氛围膜铺到整页 ---------------- */
+
+/* 极简下 `--m-aura` 没定义 → `none`，这一层的输出和原来完全一致。 */
+html[data-ui] body { background-image: var(--m-aura, none), var(--bg-grad); }
+
+/* ---------------- 页头：半透玻璃 + 下滚变厚 ---------------- */
+
+html[data-ui] .weekbar,
+html[data-ui] .pagehead {
+  transition: background-color .22s var(--ease-move), box-shadow .22s var(--ease-move);
+}
+/* 未滚动：一层很薄的膜，让页头自己也是一块玻璃，而不是「透明的一带」 */
+html[data-ui] .weekbar,
+html[data-ui] .pagehead {
+  background-color: rgba(var(--m-tint-rgb), calc(var(--m-tint-a) * .62));
+  -webkit-backdrop-filter: saturate(var(--m-sat)) blur(calc(var(--m-blur) * .45));
+  backdrop-filter: saturate(var(--m-sat)) blur(calc(var(--m-blur) * .45));
+}
+/* 下滚之后变厚 —— 🔴 只有两档，不是随滚动位置连续变。
+   连续变意味着每一帧都在改 backdrop-filter 的 blur 半径，那等于每帧重建
+   一次模糊链；两档只在跨过 6px 那一刻变一次。 */
+html[data-ui] .weekbar,
+html[data-ui] .pagehead { box-shadow: inset 0 -.5px 0 rgba(16,24,40,.06); }
+
+html[data-ui] .page.scrolled > .weekbar,
+html[data-ui] .page.scrolled > .pagehead {
+  background-color: rgba(var(--m-tint-rgb), var(--m-tint-a));
+  background-image: linear-gradient(180deg, var(--m-rim) 0, transparent var(--m-depth)),
+                    linear-gradient(105deg, transparent 36%, var(--m-sheen) 46%, transparent 56%);
+  background-repeat: no-repeat, no-repeat;
+  background-size: 100% 100%, 240% 100%;
+  background-position: 0 0, 130% 0;
+  -webkit-backdrop-filter: saturate(var(--m-sat)) blur(var(--m-blur));
+  backdrop-filter: saturate(var(--m-sat)) blur(var(--m-blur));
+  box-shadow: inset 0 1px 0 var(--m-rim), inset 0 -.5px 0 rgba(16,24,40,.06);
+  animation: matSheen 7.5s var(--ease-move) infinite;
+}
+/* 那道斜向流光慢慢扫过去：7.5 秒一轮，扫完停一会儿再扫。
+   🔴 只扫页头，不扫卡片 —— 几十块同时扫就是一片闪烁。 */
+@keyframes matSheen {
+  0%   { background-position: 0 0, 130% 0; }
+  55%, 100% { background-position: 0 0, -40% 0; }
+}
+
+/* ---------------- 底栏：厚玻璃 + 跟手镜片 ---------------- */
+
+html[data-ui] .tabbar {
+  background: rgba(var(--m-tint-rgb), calc(var(--m-tint-a) * 1.05));
+  -webkit-backdrop-filter: saturate(var(--m-sat)) blur(var(--m-blur));
+  backdrop-filter: saturate(var(--m-sat)) blur(var(--m-blur));
+  box-shadow: inset 0 1px 0 var(--m-rim), 0 8px 22px -16px rgba(16,24,40,.22);
+}
+html[data-ui="liquid"] .tabbar {
+  background: rgba(var(--m-tint-rgb), .46);
+  box-shadow: inset 0 1px 0 var(--m-rim), inset 0 -1px 0 rgba(255,255,255,.40),
+              0 10px 26px -18px rgba(16,24,40,.24);
+}
+
+/* ---------------- 弹层：比卡片更厚，因为底下是整页内容 ---------------- */
+
+html[data-ui] .sheet {
+  background: rgba(var(--m-tint-rgb), calc(var(--m-tint-a) * 1.28));
+  -webkit-backdrop-filter: saturate(var(--m-sat)) blur(var(--m-blur));
+  backdrop-filter: saturate(var(--m-sat)) blur(var(--m-blur));
+  box-shadow: inset 0 1px 0 var(--m-rim), 0 -20px 50px -24px rgba(0,0,0,.40);
+}
+html[data-ui="liquid"] .sheet {
+  background: rgba(var(--m-tint-rgb), .84);
+}
+
+/* ---------------- 按压：弹性 + 触点散开的光 ---------------- */
+
+/* 按下时缩一点、松手弹回。--t-press / --t-release 是两个长度：
+   按下要快（跟手），回弹要慢一点（有余味）。 */
+html[data-ui] .tab,
+html[data-ui] .row.tap,
+html[data-ui] .btn,
+html[data-ui] .seg-btn,
+html[data-ui] .uiopt {
+  transition: transform .26s cubic-bezier(.32,.72,0,1), background-color .12s ease;
+}
+html[data-ui] .tab:active,
+html[data-ui] .row.tap:active,
+html[data-ui] .btn:active:not([disabled]),
+html[data-ui] .seg-btn:active,
+html[data-ui] .uiopt:active {
+  transform: scale(.97);
+  transition-duration: .09s, .12s;
+}
+/* 手指按在哪儿，光就从哪儿散开（`--gx/--gy` 由 app.js 的 bindGlass 写）。
+   只有玻璃档才有：极简下没有 `data-mat`，这条不匹配。 */
+html[data-mat="1"] .tab:active,
+html[data-mat="1"] .row.tap:active,
+html[data-mat="1"] .seg-btn:active,
+html[data-mat="1"] .uiopt:active {
+  background-image: radial-gradient(circle 70px at var(--gx, 50%) var(--gy, 50%),
+                                    var(--m-rim), transparent 72%);
+}
+
+/* ---------------- 切页时别做实时模糊 ---------------- */
+
+/* 换页那 240ms 里两页叠着滑，底栏/页头下面正好是「正在移动的内容」，
+   模糊每帧都要重算一遍。这一条和极简档那两条逻辑相同，只补上玻璃档。 */
+html[data-ui] #app.pg-run .tabbar,
+html[data-ui] #app.pg-run .weekbar,
+html[data-ui] #app.pg-run .pagehead {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  animation: none;
+  box-shadow: none;
+}
+
+/* ---------------- 减少动效 / 减少透明 ---------------- */
+
+/* 🔴 只停「流光」和「形变」，玻璃和光晕留着：
+   开了减少动效的用户要的是「别晃」，不是「别好看」。 */
+@media (prefers-reduced-motion: reduce) {
+  html[data-ui] .page.scrolled > .weekbar,
+  html[data-ui] .page.scrolled > .pagehead { animation: none; }
+  html[data-ui] .tab,
+  html[data-ui] .row.tap,
+  html[data-ui] .btn,
+  html[data-ui] .seg-btn,
+  html[data-ui] .uiopt { transition: none; }
+  html[data-ui] .tab:active,
+  html[data-ui] .row.tap:active,
+  html[data-ui] .btn:active:not([disabled]),
+  html[data-ui] .seg-btn:active,
+  html[data-ui] .uiopt:active { transform: none; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-ui] .weekbar,
+  html[data-ui] .pagehead,
+  html[data-ui] .tabbar,
+  html[data-ui] .sheet {
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+    background: var(--card);
+  }
+}
+
+/* ==================================================================
+   底栏跟手镜片（2026-12-03）
+   ==================================================================
+
+   用户按住底栏横着拖，一格翻一页，上面的内容跟着手心一起走。
+
+   🔴 镜片（`.tab-pill`）是**独立一层**，不是某个 tab 的背景。
+      做成 tab 的 `::before` 的话，它只能待在那一格里；拖动时镜片要落在
+      两格之间（手指在两格中间时它就在中间），DOM 上必须是可自由定位的一层。
+
+   🔴 镜片只用 transform 移动，不用 left —— 改 left 会触发重排，
+      60 帧里每帧一次，低端机直接掉到 20 帧。 */
+.tab-pill {
+  position: absolute;
+  top: 50%; left: 0;
+  width: 56px; height: 38px;
+  margin-top: -19px;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .10), 0 0 0 .5px rgba(0, 0, 0, .05);
+  transform: translate3d(-999px, 0, 0);   /* 初始藏到看不见的地方，由 JS 摆位 */
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  z-index: 0;
+}
+/* 玻璃档下镜片是「一团白光」，不是一块白卡 */
+html[data-ui] .tab-pill {
+  background: rgba(var(--m-tint-rgb), .90);
+  box-shadow: inset 0 1px 0 var(--m-rim), 0 1px 4px rgba(16,24,40,.12),
+              0 0 0 .5px rgba(16,24,40,.05);
+}
+html[data-ui="liquid"] .tab-pill {
+  background: rgba(var(--m-tint-rgb), .72);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.95), inset 0 -1px 0 rgba(255,255,255,.40),
+              0 2px 6px rgba(16,24,40,.14);
+}
+/* 拖动期间镜片一直可见；不拖的时候它只是「选中态的那块底」，跟着 active 走 */
+.tab-pill.on { opacity: 1; }
+/* 镜片必须压在图标下面、文字上面之间的那一层 —— 图标是画在 tab 里的，
+   所以镜片用 z-index:0、.tab 用 z-index:1，靠定位上下文叠出来。 */
+.tabbar .tab { position: relative; z-index: 1; }
+/* 拖动期间整条栏换一只手：不允许浏览器把横向拖动当成 tab 的点击，
+   也不允许它把这一条当成可滚动区域。 */
+.tabbar.tab-drag { touch-action: none; }
+.tabbar.tab-drag .tab { transition: none; }
+/* 拖动时那一格的图标跟着手指方向「被按住」的感觉 */
+.tabbar.tab-drag .tab.active svg { transform: scale(.94); }
+
+/* 拖动时内容页本身不做 transition —— 位置每帧由 JS 直接写，
+   再加一条 transition 就是「追不上手」的经典形状（上游 0.59.0 踩过）。 */
+#app.tab-track .page { transition: none; }
+
+/* ==================================================================
+   外观选择器（设置页「界面风格」）
+   ==================================================================
+
+   🔴 缩略图必须能看出材质差别，不能只有三个名字。
+      54×40 的小方框里塞一条页头、两张卡、一条底栏 —— 就是这个 App 的
+      一屏结构。用户看的是「这三种分别长什么样」，不是「三个词」。 */
+.uish-h {
+  margin: 20px 0 8px; font-size: 13px; font-weight: 600;
+  color: var(--sub); letter-spacing: .2px;
+}
+.uish { display: flex; flex-direction: column; gap: 8px; }
+.uiopt {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 10px 12px; margin: 0; border: 0;
+  border-radius: var(--r-ctl);
+  background: var(--row-bg);
+  color: var(--text); font: inherit; text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+.uiopt.on {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.uiopt-sw {
+  flex: 0 0 auto; width: 54px; height: 40px;
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 4px; border-radius: 6px;
+  background: var(--uis-bg, linear-gradient(180deg, #fbfbfb, #f2f2f2));
+  overflow: hidden;
+}
+.uis-bar { height: 6px; border-radius: 3px; background: #fff; }
+.uis-card { height: 8px; border-radius: 3px; background: #fff; }
+.uis-tab { height: 5px; margin-top: auto; border-radius: 3px; background: #fff; }
+.uiopt-tx { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.uiopt-tx b { font-size: 14px; font-weight: 600; }
+.uiopt-tx em {
+  font-size: 12px; font-style: normal; color: var(--sub);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.uiopt.on .uiopt-tx em { color: var(--text); }
+/* 三档缩略图必须是「一眼看得出材质不同」，不能只是三个名字。
+   🔴 三块的**底色**要拉开：底色一样的话，上面那几条白杠永远长一样
+      （实测在浅色页里几乎分不出来，用户会以为选了没反应）。
+      极简=中性灰底 + 不透明白杠；沉浸=淡蓝底 + 半透白杠；
+      液态=饱和蓝底 + 很透的白杠 + 一道斜向高光。 */
+/* 极简：纯白卡，没有玻璃 —— 中性灰底上三块实心白 */
+.uiopt[data-ui-choice=""] .uiopt-sw { --uis-bg: linear-gradient(180deg, #ececec, #e2e2e2); }
+.uiopt[data-ui-choice=""] .uis-bar,
+.uiopt[data-ui-choice=""] .uis-tab {
+  background: #fff;
+  box-shadow: 0 0 0 .5px rgba(0,0,0,.10);
+}
+.uiopt[data-ui-choice=""] .uis-card {
+  background: #fff;
+  box-shadow: 0 0 0 .5px rgba(0,0,0,.10), 0 1px 2px rgba(0,0,0,.10);
+}
+/* 沉浸：乳玻璃 —— 淡蓝底上，卡面带底色、白边 */
+.uiopt[data-ui-choice="immersive"] .uiopt-sw {
+  --uis-bg: linear-gradient(180deg, #dae6f7 0%, #c9d9ef 100%);
+}
+.uiopt[data-ui-choice="immersive"] .uis-bar,
+.uiopt[data-ui-choice="immersive"] .uis-tab {
+  background: rgba(255,255,255,.78);
+  box-shadow: inset 0 1px 0 #fff, 0 0 0 .5px rgba(16,24,40,.10);
+}
+.uiopt[data-ui-choice="immersive"] .uis-card {
+  background: rgba(255,255,255,.62);
+  box-shadow: inset 0 .5px 0 #fff, inset 0 0 0 .5px rgba(255,255,255,.85),
+              0 1px 2px rgba(16,40,90,.20);
+}
+/* 液态：更透、边上有高光 —— 饱和蓝底上，卡面只有 .28 的白，靠白边立起来 */
+.uiopt[data-ui-choice="liquid"] .uiopt-sw {
+  --uis-bg: radial-gradient(120% 90% at 82% -10%, #cfe2ff 0%, transparent 60%),
+            linear-gradient(150deg, #c3d8f6 0%, #b0c9ee 52%, #c8dcf8 100%);
+}
+.uiopt[data-ui-choice="liquid"] .uis-bar,
+.uiopt[data-ui-choice="liquid"] .uis-tab {
+  background: linear-gradient(100deg, rgba(255,255,255,.92) 8%, rgba(255,255,255,.52) 46%, rgba(255,255,255,.95) 78%);
+  box-shadow: inset 0 1px 0 #fff, 0 0 0 .5px rgba(255,255,255,.70),
+              0 1px 3px rgba(16,40,90,.26);
+}
+.uiopt[data-ui-choice="liquid"] .uis-card {
+  background: linear-gradient(150deg, rgba(255,255,255,.70) 0%, rgba(255,255,255,.28) 34%, rgba(255,255,255,.44) 100%);
+  box-shadow: inset 0 .5px 0 rgba(255,255,255,.98), inset 0 0 0 .5px rgba(255,255,255,.92),
+              0 1px 2px rgba(16,60,120,.20);
+}
+.uiopt[data-ui] .uis-tab {
+  margin: 0 3px 2px; border-radius: 4px;
+}
+
+/* ==================================================================
+   取快递页
+   ================================================================== */
+
+/* 取件码是这个页面唯一的主角：数字要一眼看清，所以给到 24px、
+   等宽数字（`tabular-nums`）—— 手抄到自助机上时不会把 0 和 O 看混。
+   柜口号（S21）是第二主角，比码小一号、颜色淡一档。 */
+.pclist { padding: 0; }
+.pcdonelist { margin-top: 10px; }
+.pci { padding: 12px 14px; }
+.pci + .pci { border-top: .5px solid var(--rule); }
+.pci-hd { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pci-codes { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.pci-code {
+  font-size: 24px; font-weight: 700; letter-spacing: .2px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.pci-cell {
+  font-size: 15px; font-weight: 600; color: var(--sub);
+  padding: 1px 8px; border-radius: 999px;
+  background: var(--fill);
+  font-variant-numeric: tabular-nums;
+}
+.pci-nocode { font-size: 15px; font-weight: 600; color: var(--sub); }
+.pci-act { margin-left: auto; display: flex; gap: 6px; }
+.pci-ok, .pci-del {
+  border: 0; background: var(--fill); color: var(--text);
+  font: inherit; font-size: 13px; padding: 5px 11px;
+  border-radius: 999px;
+}
+.pci-del { color: var(--sub); background: transparent; }
+.pci-ok:active, .pci-del:active { opacity: .6; }
+.pci-sub {
+  margin-top: 5px; font-size: 12px; color: var(--sub);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pci.is-done .pci-code { color: var(--sub); text-decoration: line-through; }
+.pci.is-done .pci-cell { opacity: .6; }
+
+.pcempty {
+  padding: 20px 18px; text-align: center;
+  font-size: 14px; line-height: 1.7; color: var(--sub);
+}
+/* 通知使用权那块：它是这一页的**前置条件**，所以做成一张带主按钮的卡 */
+.pcperm { padding: 16px; }
+.pcperm-t { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--text); }
+.pcperm-s { margin: 0 0 12px; font-size: 13px; line-height: 1.65; color: var(--sub); }
+.pcjump { padding: 16px; }
+.pcjump-t { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--text); }
+.pcjump-s { margin: 0 0 12px; font-size: 13px; line-height: 1.65; color: var(--sub); }
+.pcgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pcbtn {
+  border: 0; padding: 13px 8px; border-radius: var(--r-ctl);
+  background: var(--accent-soft); color: var(--text);
+  font: inherit; font-size: 14px; font-weight: 600;
+}
+.pcbtn:active { opacity: .7; }
+.pcjump-note { margin: 10px 0 0; font-size: 12px; color: var(--sub); }
+.pcadd { padding: 0; }
+.pcaddrow { display: flex; align-items: center; gap: 10px; padding: 0 14px 14px; }
+.pcaddmsg { flex: 1 1 auto; font-size: 12px; color: var(--danger); }
+#pcAddBox { padding: 0 14px; }
+#pcAddText {
+  width: 100%; box-sizing: border-box; margin: 0 0 10px;
+  padding: 10px 12px; border-radius: var(--r-ctl);
+  border: 1px solid var(--line); background: var(--row-bg);
+  color: var(--text); font: inherit; font-size: 13px; line-height: 1.6;
+  resize: vertical;
+}
+/* 功能页里那张「取快递」入口：右值显示「待取 N 件」 */
+#pcBrief { font-variant-numeric: tabular-nums; }
+
+/* 换页叠层的底色（见 app.js 的 pgLayer）。
+   🔴 必须和 body 上那层一模一样，否则滑到一半会出现「一页有色、一页没色」。
+   极简档 = 原来的 `--bg-grad`，所以这一条对默认外观零影响。 */
+:root { --pg-fill: var(--bg-grad); }
+html[data-ui] { --pg-fill: var(--m-aura, none), var(--bg-grad); }

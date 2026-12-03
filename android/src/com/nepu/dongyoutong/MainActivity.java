@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
      * build_apk.py 校验 DongYouTong/ 版本标识与网页版本一致。
      *    改版本号时这里必须同步更新。
      */
-    public static final String UA_TAG = " DongYouTong/0.3.0";
+    public static final String UA_TAG = " DongYouTong/0.4.0-beta1";
 
     private WebView web;
     /** 后台登录（2026-11-30）。只在测试/关闭时需要整体收掉。 */
@@ -171,6 +171,39 @@ public class MainActivity extends Activity {
                 if (!"app.local".equals(host)) return null;
                 String path = req.getUrl().getPath();
                 if (path == null || path.equals("/")) path = "/index.html";
+                // 首屏那一帧的深浅（2026-12-03）。
+                //
+                // 🔴 用户报「打开 App 经常闪一下 / 先白一下」：深浅写在 app.js 的
+                //    `applyTheme()` 里，而 app.js 是 defer —— 浏览器可能在它跑之前
+                //    就先画了一帧，那一帧用的是 `:root` 的**浅色**值。深色档的人
+                //    看到的就是「先白一下」，前后都是深色。
+                //    WebView 底下那层已经是深色了（`setBackgroundColor`），但页面
+                //    自己一画就把它盖住，所以那一帧还是浅的。
+                //
+                // 做法：在 **index.html 这一份字节里**把 data-theme 写上。
+                //    为什么不用 onPageStarted + evaluateJavascript：那时候文档可能
+                //    还是 about:blank，属性写在旧 document 上，新文档一解析就没了；
+                //    而这里改的是响应体本身，页面一出生就是对的。
+                //    替换失败（`<html>` 那行被改过）只是回到改之前的样子，不报错。
+                if ("/index.html".equals(path)) {
+                    try {
+                        InputStream in = getAssets().open("web" + path);
+                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                        in.close();
+                        String html = new String(bo.toByteArray(), "UTF-8");
+                        if (isDarkTheme()) {
+                            html = html.replaceFirst("<html lang=\"zh-CN\">",
+                                    "<html lang=\"zh-CN\" data-theme=\"dark\">");
+                        }
+                        return new WebResourceResponse("text/html", "utf-8",
+                                new ByteArrayInputStream(html.getBytes("UTF-8")));
+                    } catch (Throwable t) {
+                        // 读失败就退回原来的流，别把首页搞成 404
+                    }
+                }
                 try {
                     InputStream in = getAssets().open("web" + path);
                     return new WebResourceResponse(mimeOf(path), charsetOf(path), in);
@@ -513,6 +546,13 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         alive = true;
+        // 打开 App 顺手补今天的积分任务（2026-12-03）。
+        // 用户原话：「打开应用就顺手把今天的积分任务补上，做完当天不再动」。
+        // 放在 onResume 而不是 onCreate：从通知点回来、从别的应用切回来
+        // 也算「打开了 App」，而那正是最需要补一下的时候。
+        // 🔴 重复触发挡在 Auto.kick 里（十分钟冷却 + wtDue 判今天做完没），
+        //    这里不额外判断 —— 判断散在两处，早晚会打架。
+        Auto.kick(this);
     }
 
     @Override

@@ -1059,6 +1059,53 @@
         </div>
       </div>
 
+      <!-- ---------- 功能面板：取快递（2026-12-03）----------
+           码从通知栏来（见原生的 ParcelListener / ParcelCapture），这一块只负责
+           显示和跳转，自己不联网、不登录。
+           🔴 每进这一块都重读一次（parcelMaybeRender），不缓存：取件码可能就在
+              刚才那几分钟里到的，缓存一下就是「明明收到了却看不见」。
+           🔴 「通知使用权」没开的时候系统根本不会调用我们的监听服务，不报错、
+              不崩溃、不提示 —— 所以第一件事是把那张提示卡显出来，而不是让人
+              对着一屏「暂无」自己猜。 -->
+      <div class="featpane" id="featParcel" data-feat="parcel" role="tabpanel"
+           aria-labelledby="featB_parcel" hidden>
+
+        <div class="card pcperm" id="pcPerm" hidden>
+          <p class="pcperm-t">还差一步：打开通知使用权</p>
+          <p class="pcperm-s">开了之后，驿站发来的短信和微信推送里的取件码会自动收进来。
+            不开就收不到，但下面可以手动贴一条。</p>
+          <button class="btn primary block" id="pcPermGo">去开启</button>
+        </div>
+
+        <div id="pcTodo"></div>
+        <div id="pcDone"></div>
+
+        <div class="card pcjump">
+          <p class="pcjump-t">出库用的身份码</p>
+          <p class="pcjump-s">在驿站自助机上刷它出库。动态码十分钟一刷，所以每次现开官方
+            App 那一页，不在我们这边存。</p>
+          <div class="pcgrid">
+            <button class="pcbtn" data-entry="pdd_code">拼多多身份码</button>
+            <button class="pcbtn" data-entry="cn_code">菜鸟身份码</button>
+          </div>
+          <p class="pcjump-note">拼多多买的点左边，淘宝 / 天猫的点右边。</p>
+        </div>
+
+        <div class="card pcadd">
+          <button class="row tap" id="pcAddToggle" aria-expanded="false" aria-controls="pcAddBox">
+            <span class="k">手动贴一条取件通知</span>
+            <span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+          </button>
+          <div id="pcAddBox" hidden>
+            <textarea id="pcAddText" rows="3" placeholder="把短信原文贴进来，例如：&#10;【近邻宝】凭「2336-1369」到航院25号宿舍南侧4号柜S21取件。"></textarea>
+            <div class="pcaddrow">
+              <span class="pcaddmsg" id="pcAddMsg"></span>
+              <button class="btn primary" id="pcAddGo">收下</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
     </div>
   </section>
 

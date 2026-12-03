@@ -101,10 +101,29 @@ final class Auto {
      *  （可能攒到几小时后）。没有这个按钮，他永远没法自己验证链路通不通，
      *  只能干等 —— 等不到就以为功能是假的。 */
     static final int JOB_WT_NOW = 7104;
+    /** 「打开 App 顺手补一下」那一次（2026-12-03）。
+     *
+     *  🔴 为什么不复用 JOB_WT_NOW：那个是**用户亲手点**的「现在试一次」，
+     *    跑完要发通知告诉他结果；这一个是他打开 App 时自动补的，
+     *    跑完**一条通知都不发**（用户原话：「自动检查不再往通知栏弹，
+     *    只有你自己点『现在试一次』才收到结果」）。两件事的出口不一样，
+     *    所以 id 也分开 —— 免得某天改一处把另一处的口径带跑。
+     */
+    static final int JOB_KICK = 7105;
 
     /** 结果通知的渠道与 id。MIN 重要性：它是「告诉你一声」，不是来打断你的。 */
     static final String CH = "auto";
     static final int ID_NEW = 3002;
+
+    /** 打开 App 自动补做的冷却（2026-12-03）。
+     *
+     *  🔴 为什么需要它：{@link #kick} 挂在 `MainActivity.onResume` 上，而
+     *    onResume 一天会来很多次（切页返回、从通知点回来、解锁再进）。
+     *    业务条件（今天做完没有）本来就挡得住大部分，可一旦有某一路没被
+     *    挡住（比如任务列表读失败导致 wtDoneToday 没写），就会变成
+     *    「每切一次页就跑一轮」。十分钟是「同一个使用动作之内只认真算一次」。
+     */
+    static final long KICK_COOL_MS = 10 * 60_000L;
 
     private Auto() {
     }
@@ -127,6 +146,22 @@ final class Auto {
 
     static boolean wtOn(Context c) {
         return p(c).getBoolean("wtOn", false);
+    }
+
+    /** 打开 App 时自动补做（2026-12-03，用户：「打开应用就顺手把今天的积分
+     *  任务补上，做完当天不再动」）。
+     *
+     *  🔴 它是**独立开关，默认开**，和 `wtOn` 不是一回事：
+     *    · `wtOn` 管「系统到点要不要自己跑」（默认关 —— 后台联网替用户
+     *      动账号，不能替人打开）；
+     *    · `kickOn` 管「人已经打开 App 了，要不要顺手补一下」。
+     *    触发源是**用户自己那一下**，不是系统在后台擅自醒来，两者的风险
+     *    完全不同，所以不能共用一个默认关的开关 —— 否则新装的人永远看不到
+     *    这个功能，而后台那个开关还要他先去系统设置里放行。
+     *    想关的人仍然能关（面板里就在那两个开关下面）。
+     */
+    static boolean kickOn(Context c) {
+        return p(c).getBoolean("kickOn", true);
     }
 
     static long cxLast(Context c) {
@@ -208,6 +243,7 @@ final class Auto {
             o.put("cxOn", cxOn(c));
             o.put("cxMin", cxMin(c));
             o.put("wtOn", wtOn(c));
+            o.put("kickOn", kickOn(c));
             o.put("wtDoneToday", wtDoneToday(c));
             o.put("cxLast", cxLast(c));
             // 🔴 2026-11-16：`cxLast` 只在**成功**时写，所以失败过十次的面板上
@@ -282,6 +318,11 @@ final class Auto {
                 e.putBoolean("wtOn", o.optBoolean("wtOn"));
                 dirty = true;
             }
+            // 「打开 App 时补做」只是一个门槛，不改排程 —— 动它不需要重排，
+            // 也就不能让它把 `dirty` 点亮（重排 = 把计时器清零，见下面的注释）。
+            if (o.has("kickOn") && o.optBoolean("kickOn", true) != kickOn(c)) {
+                e.putBoolean("kickOn", o.optBoolean("kickOn", true));
+            }
             e.apply();
             // 🔴 值没变就**不重排**（2026-11-13）。重排 = cancel + 换一个新的
             //    最小延迟，等于把计时器清零。开机时会调一次 apply 做「两边对齐」
@@ -315,6 +356,59 @@ final class Auto {
             return "";
         } catch (Throwable t) {
             return "没能排上（" + t.getMessage() + "）";
+        }
+    }
+
+    /**
+     * 打开 App 时顺手补一下今天的积分任务（2026-12-03）。
+     *
+     * 用户原话：「打开应用就顺手把今天的积分任务补上，做完当天不再动」。
+     *
+     * ================================================================
+     * 为什么以前做不到
+     * ================================================================
+     * 之前「什么时候跑」完全由 JobScheduler 决定（{@link AutoJob}），而且它
+     * 看见 `MainActivity.alive` 就跳过 —— 用户打开 App 的那一刻，恰恰是
+     * **最不该指望后台**的时候。于是他看到的是：打开 App 什么都不发生，
+     * 要等系统哪天高兴了才跑一次。
+     *
+     * ================================================================
+     * 为什么排一个 Job 而不是另起一个服务
+     * ================================================================
+     * 本地这套本来就没有前台服务：{@link AutoJob} 就是一个 JobService，
+     * 里面起一个不挂窗口的 WebView 干活，跑完销毁 —— **全程不挂通知**。
+     * 所以「打开 App 时那一次」只要换一个 job id 走进同一个类就够，
+     * 不需要第二个干活的地方（两处各写一份，早晚会跑出两种结果）。
+     *
+     * ================================================================
+     * 判断口径（== 用户说的「没完成才做」和「做完当天不再动」）
+     * ================================================================
+     * 交给 {@link #wtDue}：今天做完 / 今天试满 / 还在退避，任一成立就不跑。
+     * 它已经管着「今天做完了当天不再动」，这里不另立一套。
+     * 不需要就**什么也不做**：不排任务、不发通知 —— 频繁开 App 的人
+     * 不该每次都被跑一遍账号。
+     */
+    static void kick(Context c) {
+        try {
+            if (!kickOn(c)) return;
+            SharedPreferences sp = p(c);
+            long now = System.currentTimeMillis();
+            if (now - sp.getLong("kickLast", 0L) < KICK_COOL_MS) return;
+            // 🔴 这里只判积分。学习通那一路**故意不在这里发**：一次全量扫描
+            //    要几十个请求、两分钟，打开 App 就顺手扫一遍会被学校当成脚本
+            //    （用户当初提的也正是「两小时内不重复全量扫描」）。它有自己的
+            //    定时那一套。
+            if (!wtDue(c)) return;
+            JobScheduler js = js(c);
+            if (js == null) return;
+            cancel(c, JOB_KICK);
+            js.schedule(new JobInfo.Builder(JOB_KICK, new ComponentName(c, AutoJob.class))
+                .setMinimumLatency(2_000L)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build());
+            sp.edit().putLong("kickLast", now).apply();
+        } catch (Throwable ignored) {
+            // 排不上就算了：下一次 onResume 还会再来一次，而且不影响定时那条主路。
         }
     }
 
@@ -554,6 +648,7 @@ final class Auto {
         cancel(c, JOB_WT);
         cancel(c, JOB_CX_NOW);
         cancel(c, JOB_WT_NOW);
+        cancel(c, JOB_KICK);
     }
 
     /** 明天/今天 的 hour 点。已经过了就是明天。 */

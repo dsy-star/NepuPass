@@ -1211,4 +1211,122 @@ public class NativeBridge {
         }
         return "没有这一项";
     }
+
+    // ---------------------------------------------------------------- 取快递（2026-12-03）
+    // 数据来自通知栏（见 ParcelListener / ParcelCapture），这里只负责给界面读、改、和跳转。
+    // 全部同步返回 —— 都是本地数据，不值得再包一层 Promise。
+
+    /** 取件码列表（JSON 数组字符串，新的在前）。读不到就当空数组。 */
+    @JavascriptInterface
+    public String parcelList() {
+        try {
+            return ParcelStore.list(web.getContext()).toString();
+        } catch (Throwable t) {
+            return "[]";
+        }
+    }
+
+    /** 标已取 / 撤销。 */
+    @JavascriptInterface
+    public void parcelDone(String id, boolean done) {
+        try {
+            ParcelStore.setDone(web.getContext(), id, done);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @JavascriptInterface
+    public void parcelDel(String id) {
+        try {
+            ParcelStore.del(web.getContext(), id);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 清掉所有已取的，返回清掉几条。 */
+    @JavascriptInterface
+    public int parcelClearDone() {
+        try {
+            return ParcelStore.clearDone(web.getContext());
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /**
+     * 手动贴一条。
+     *
+     * 为什么要有：通知被系统掐了、用户当时没看手机、或者他就是在短信里看到
+     * 想存下来 —— 这三种情况都不该让这个页面空着。贴进来走**同一套**规则，
+     * 解析结果和自动收的一模一样（认不出就存成「到件待查」）。
+     *
+     * @return "" = 收下了；否则是给用户看的原因。
+     */
+    @JavascriptInterface
+    public String parcelAdd(String text) {
+        if (text == null || text.trim().length() < 4) return "太短了，不像一条取件通知";
+        try {
+            ParcelParse.Hit h = ParcelParse.parse(text);
+            if (h == null) {
+                if (!ParcelParse.isParcelNotice(text)) return "没认出取件码，也不像是取件通知";
+                ParcelStore.addPending(web.getContext(), ParcelParse.brandOfText(text),
+                        ParcelParse.siteOfText(text), text);
+                return "";
+            }
+            ParcelStore.add(web.getContext(), h, "manual", text);
+            return "";
+        } catch (Throwable t) {
+            return "没存上";
+        }
+    }
+
+    /** 打开取件页 / 身份码页（pdd_pick / pdd_code / cn_pick / cn_code）。 */
+    @JavascriptInterface
+    public boolean parcelOpen(String entry) {
+        try {
+            return ParcelDeep.open(web.getContext(), entry);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 通知使用权开了没。
+     *
+     * 🔴 必须能问：没开的时候 {@link ParcelListener} 根本不会被调用，
+     *    页面上不写这一句的话，用户会以为功能坏了 —— 而其实只是少点了一个开关。
+     * 🔴 每次现查系统设置，不自己存标记：用户可能在系统设置里随时关掉，
+     *    存下来的值会和真实状态打架。
+     */
+    @JavascriptInterface
+    public boolean parcelNotifOn() {
+        try {
+            String flat = Settings.Secure.getString(
+                    web.getContext().getContentResolver(), "enabled_notification_listeners");
+            if (flat == null) return false;
+            return flat.contains(web.getContext().getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 跳到系统的「通知使用权」设置页，让用户自己去开。 */
+    @JavascriptInterface
+    public void parcelNotifSettings() {
+        try {
+            // 🔴 这个 action 的字面量是 android.settings.NOTIFICATION_LISTENER_SETTINGS，
+            //    写成 "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS" 是**打不开的**
+            //    （常量名不是 action 名）。这里直接写字面量，避免以后改错。
+            Intent it = new Intent("android.settings.NOTIFICATION_LISTENER_SETTINGS");
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            web.getContext().startActivity(it);
+        } catch (Throwable t) {
+            try {
+                Intent it = new Intent(Settings.ACTION_SETTINGS);
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                web.getContext().startActivity(it);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
 }

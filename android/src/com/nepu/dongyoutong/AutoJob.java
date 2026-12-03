@@ -64,6 +64,18 @@ public class AutoJob extends JobService {
     private JobParameters params;
     private boolean cx = true;
     private boolean finished = false;
+    /** 这一次是不是**用户亲手点**的「现在试一次」（2026-12-03）。
+     *
+     *  🔴 这一位决定「结果要不要弹通知」，是用户划的口径：
+     *    「自动检查不再往通知栏弹，只有你自己点『现在试一次』才收到结果」。
+     *    所以只有 {@link Auto#JOB_WT_NOW} / {@link Auto#JOB_CX_NOW} 才是 true；
+     *    定时那一轮（{@link Auto#JOB_WT} / {@link Auto#JOB_CX}）和打开 App
+     *    顺手补的那一次（{@link Auto#JOB_KICK}）都是 false —— 它们的结果只写进
+     *    「学习」页那行字、面板的状态句和运行记录里。
+     *    ⚠️ 所有这些轮次**都不挂常驻通知**：AutoJob 是 JobService，
+     *       干活用的是一个不挂窗口的 WebView，本来就没有通知栏条目。
+     */
+    private boolean manual = false;
     /** 网页报回来的扫描进度（第几门 / 共几门）。超时那一句要拿它说话。 */
     private int progI = 0;
     private int progN = 0;
@@ -168,6 +180,10 @@ public class AutoJob extends JobService {
         // 每次醒来都重排一次「下一次」的话，用户每点一次试跑就把真正的
         // 那次往后推一小时 —— 试得越多、越等不到。
         boolean now = (ps.getJobId() == Auto.JOB_CX_NOW || ps.getJobId() == Auto.JOB_WT_NOW);
+        // 打开 App 顺手补的那一次（2026-12-03）：和定时那两轮走同一条路，
+        // 只是**跑完不弹通知**。
+        boolean kick = (ps.getJobId() == Auto.JOB_KICK);
+        manual = now;
         finished = false;
 
         // 🔴 **第一件事是把下一次排上**（2026-11-12）。
@@ -175,7 +191,7 @@ public class AutoJob extends JobService {
         //    放在最前面，是因为下面每一步都可能出意外 —— 页面起不来、JS 卡住、
         //    系统在跑了一半时把任务收走。放最后的话，一次意外就是永久停摆，
         //    而界面上开关还亮着。
-        if (now) {
+        if (now || kick) {
             // 附加的那一次：只在链条真的断了的时候补，别动正在跑的那条。
             Auto.ensure(this);
         } else if (cx) {
@@ -199,7 +215,11 @@ public class AutoJob extends JobService {
             return false;
         }
         // 界面正开着：页面自己会查，后台这一路跳过。
-        if (MainActivity.alive) {
+        // 🔴 例外是「打开 App 顺手补的那一次」（kick，2026-12-03）：它正是
+        //    **因为**界面刚打开才排的（见 Auto.kick，挂在 MainActivity.onResume）。
+        //    在这里按 alive 挡掉，等于这个功能一次都不会生效 —— 而它排上来
+        //    的时候本来就已经过了 wtDue（今天没做完才排）。
+        if (MainActivity.alive && !kick) {
             jobFinished(ps, false);
             return false;
         }
@@ -341,6 +361,22 @@ public class AutoJob extends JobService {
         return t.length() <= n ? t : t.substring(0, n) + "…";
     }
 
+    /** 发结果通知 —— **只在用户亲手点「现在试一次」时发**（见 {@link #manual}）。
+     *
+     *  🔴 2026-12-03 用户：「自动检查不再往通知栏弹，只有你自己点「现在试一次」
+     *     才收到结果」。所以自动那几轮（定时 + 打开 App 补做）跑完，
+     *     结果只落在状态句和运行记录里，通知栏一条都不留 ——
+     *     一天跑七八轮，每轮一两条弹上来，用户三天就把通知关了，
+     *     那时候连「登录过期」这种真需要他知道的事都收不到。
+     *
+     *  这里保留一个本地包装而不是把调用点都删掉：调用点上的文案是
+     *  「如果要说，该怎么说」，门控口径集中在这一个地方。
+     */
+    private void tell(int id, String title, String body, String page) {
+        if (!manual) return;
+        Auto.tell(this, id, title, body, page);
+    }
+
     /** 记一轮运行（2026-11-14）。
      *
      *  用户：「点开可以看历史的学习通和积分任务的后台进行记录，包括时间与完成度」。
@@ -389,7 +425,7 @@ public class AutoJob extends JobService {
                         java.util.Locale.CHINA).format(new java.util.Date());
                 if (!day.equals(Auto.p(this).getString("cxAuthDay", ""))) {
                     Auto.p(this).edit().putString("cxAuthDay", day).apply();
-                    Auto.tell(this, Auto.ID_NEW, "学习通登录过期",
+                    tell(Auto.ID_NEW, "学习通登录过期",
                             "点开重新连一次，之后照常自动检查", "exams");
                 }
                 Auto.p(this).edit().putInt("cxFails", 0).putLong("cxTry", now)
@@ -414,7 +450,7 @@ public class AutoJob extends JobService {
             hist("cx", false, word, null);
             if (fails >= 3) {
                 Auto.p(this).edit().putInt("cxFails", 0).apply();
-                Auto.tell(this, Auto.ID_NEW, "学习通未连上",
+                tell(Auto.ID_NEW, "学习通未连上",
                     "连续几次失败，多半是登录过期。点开重新连一次。",
                     "exams");
             }
@@ -454,7 +490,7 @@ public class AutoJob extends JobService {
 
         if (fresh > 0) {
             String body = course.isEmpty() ? first : (course + " · " + first);
-            Auto.tell(this, Auto.ID_NEW,
+            tell(Auto.ID_NEW,
                 fresh == 1 ? "学习通新增 1 项" : ("学习通新增 " + fresh + " 项"),
                 body, "exams");
         }
@@ -482,7 +518,7 @@ public class AutoJob extends JobService {
                         java.util.Locale.CHINA).format(new java.util.Date());
                 if (!day.equals(Auto.p(this).getString("wtAuthDay", ""))) {
                     Auto.p(this).edit().putString("wtAuthDay", day).apply();
-                    Auto.tell(this, Auto.ID_NEW, "积分账号登录过期",
+                    tell(Auto.ID_NEW, "积分账号登录过期",
                             "打开「接水」页重新连一次，之后照常自动做", "campus");
                 }
             }
@@ -574,7 +610,7 @@ public class AutoJob extends JobService {
             if (before >= 0 && after >= 0 && after - before > 0) {
                 body = "提交 " + done + " 次 · +" + (after - before) + " 分 · 当前 " + after;
             }
-            Auto.tell(this, Auto.ID_NEW, "积分任务已完成", body, "campus");
+            tell(Auto.ID_NEW, "积分任务已完成", body, "campus");
         }
     }
 

@@ -90,6 +90,14 @@
              表现就是「装了支付宝也跳不动，只报一句打不开」。
              ⚠️ 与 NativeBridge.openUrl 的 scheme 白名单同步改。 -->
         <package android:name="com.eg.android.AlipayGphone" />
+        <!-- 取快递（2026-12-03）：身份码 / 取件页要深链直达官方 App。
+             同样受包可见性限制：不在这里声明，getLaunchIntentForPackage
+             一律返回 null（= 我们以为「没装」），深链也会抛
+             ActivityNotFoundException —— 表现是「点了只掉进内置网页」。
+             ⚠️ 与 ParcelDeep 里的 PKG_PDD / PKG_CN / PKG_TB 同步改。 -->
+        <package android:name="com.xunmeng.pinduoduo" />
+        <package android:name="com.cainiao.wireless" />
+        <package android:name="com.taobao.taobao" />
 
         <!-- 🔴 0.52.0：跳「自启动 / 省电策略」那一页要用的厂商包。
              Android 11（API 30）起有**包可见性**：不在 <queries> 里声明，
@@ -260,6 +268,27 @@
             android:name=".AutoJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- ===== 取快递：读通知里的取件码（2026-12-03）=====
+             用户在系统设置里打开「通知使用权」之后，系统才会把它绑起来
+             （NotificationManagerService）。
+             所以 exported="false" 是对的 —— 系统有特权能绑非导出组件，
+             而别的 App 绑不上。
+             🔴 `android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"`
+                漏了会怎样：装得上、设置里也列得出来，但勾上之后**一条都不来**，
+                而且不报错、不崩溃。这类「静默不工作」最难查，和上面 AutoJob 那个
+                BIND_JOB_SERVICE 是同一类坑。
+             🔴 只注册这一个监听服务。取件码和（将来可能的）其它通知来源都走它 ——
+                两个服务同时绑定时，哪条通知进哪个服务并不保证。 -->
+        <service
+            android:name=".ParcelListener"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <!-- ===== 桌面小组件 =====
              meta-data 指向 res/xml/hyt_widget_info.xml（尺寸、刷新周期、初始布局）。
