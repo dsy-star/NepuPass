@@ -2309,25 +2309,43 @@ body::after {
 /* 按下去轻微缩小（2026-11-10）。这是「手感」而不是「动画」：
    手指压下去的那一下要有反馈，松手再弹回。120ms 足够短，不会拖慢点击。 */
 .tab:active svg { transform: scale(.9); }
-.tab.active { color: var(--accent); font-weight: 600; }
-.tab.active svg { background: var(--accent-soft); stroke-width: 2.2; }
+.tab.active { color: var(--tab-sel-fg); font-weight: 600; }
+.tab.active svg { background: none; stroke-width: 2.2; }
 /* 选中那一格顶上的一道小蓝线 —— 参考项目里就是这根线把「我现在在哪一页」
    说清楚的。不占高度（绝对定位贴在栏顶），也不加新的颜色。
    2026-11-10：改成**一直都在、靠 scaleX 长出来**。原来用 `.active::before`
    直接凭空出现，`content` 没法从无到有过渡 —— 现在这一下也能看见它「长」。 */
+/* 选中那一格：整格一块圆角底（2026-12-03）。
+   历史：这里原来是一根贴在**栏顶**的 3px 短横线（「选中指示线」）。
+   0.4.0 把标签栏从贴底通栏改成离底 8px 的悬浮胶囊，那根线就没了可贴的边
+   ——留 top:0 会落在圆角外面像一道黑杠，收到里面又像给图标戴了个盖子，
+   两版都试过。用户最后说「改成图片里那个蓝色底的样子」：
+   参考图（江南的工具箱）选中的那一格是**整格一块圆底**，图标和文字都变蓝。
+   ⇒ 整格一块圆底 + 蓝色字，比一根 16px 的线更容易一眼认出来，
+     而且它天然是「格」的形状，和底栏按格排列这件事对得上。 */
 .tab::before {
-  content: ""; position: absolute; top: 0; left: 50%;
-  width: 20px; height: 3px; border-radius: 0 0 999px 999px;
-  background: var(--accent);
-  transform: translateX(-50%) scaleX(0);
-  opacity: 0; pointer-events: none;
-  transition: transform .22s var(--ease-move), opacity .16s linear;
+  content: "";
+  position: absolute;
+  /* 铺满整格（2026-12-03 用户选定：横向椭圆）。
+     宽 = 格宽 - 左右各 4px、高 = 栏高 - 上下各 4px，五格是 63.6×48，
+     圆角取 999px 就自然成了横向胶囊。这样选中态和底栏的「格」是对齐的，
+     而且和拖动时跟手的镜片（`.tab-pill`）尺寸完全一致，松手不会跳。 */
+  left: 4px; right: 4px; top: 4px; bottom: 4px;
+  border-radius: 999px;
+  background: var(--tab-sel-bg);
+  /* 从 .9 长到 1 —— 点下去那一下能看见它「铺开」，不是凭空出现。
+     只动 opacity/transform，不碰 layout。 */
+  opacity: 0; transform: scale(.88);
+  transition: opacity .16s linear, transform .22s var(--ease-move);
+  pointer-events: none;
 }
-.tab.active::before {
-  transform: translateX(-50%) scaleX(1);
-  opacity: 1;
-}
-/* 选中那一格顶上那道小蓝线见上面 `.tab::before`（2026-11-10 挪上去了）。 */
+.tab.active::before { opacity: 1; transform: scale(1); }
+/* 圆底在图标和文字**下面**：伪元素默认层叠在内容之前，但 tab 是
+   position:relative，得显式给内容抬一层，不然圆底会把图标盖住。 */
+.tab > svg, .tab > span { position: relative; z-index: 1; }
+/* 拖动期间圆底让位给跟手的镜片（`.tab-pill`）—— 两个形状基本重合，
+   一起显示会看到一层深一层浅的双影。 */
+.tabbar.tab-drag .tab::before { opacity: 0; transition: none; }
 
 /* 公告「有新东西」的红点（0.24.1）。
    定位基准是包着图标的那个 span —— 直接在 .tab 上定位会跑到文字底下。 */
@@ -5653,7 +5671,9 @@ body::after {
   padding-bottom: calc(var(--tab-h) + max(8px, env(safe-area-inset-bottom)) + 10px);
 }
 .tabbar .tab { transition: color 220ms var(--ease-move), transform 120ms var(--ease-soft); }
-.tabbar .tab.active svg { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+/* 图标不再单独垫一块灰胶囊：圆底已经铺满整格，颜色再叠一层就成了
+   「格子里还有一个小格子」。改成和文字一起变蓝（--tab-sel-fg）。 */
+.tabbar .tab.active svg { background: none; stroke-width: 2.2; }
 .tabbar .tab::before { transition: transform 220ms var(--ease-move), opacity 160ms linear; }
 
 /* 切页改为即时显示下一页，避免整张高密度页面平移时的合成掉帧与露底。 */
@@ -5692,21 +5712,32 @@ body::after {
   --accent-glow: none;
   --accent-soft: #eceeef;
   --primary: #4f5964;
+  /* 底栏选中那一格的底与字（2026-12-03）。单独两个变量，是为了让
+     「深色下选中变蓝」只影响底栏，不把全站强调色一起改掉：
+     --accent 在深色里是中性灰，是刻意的（强调色只留给数据）。 */
+  --tab-sel-bg: rgba(0, 0, 0, .055);
+  --tab-sel-fg: #4f5964;
   --shadow-card: 0 1px 2px rgba(0,0,0,.025), 0 8px 20px -16px rgba(0,0,0,.16);
   --shadow-raise: 0 8px 24px -18px rgba(0,0,0,.22), 0 1px 4px rgba(0,0,0,.04);
   --shadow-float: 0 -4px 16px -12px rgba(0,0,0,.14), 0 8px 20px -16px rgba(0,0,0,.18);
 }
+/* 深色底（2026-12-03 换的）：用户给了一张参考图的配色，
+   页面 #131418、卡片 #1c1f24、底栏 #0d0e13 —— 带一点蓝的近黑，
+   不是原来那种纯灰 #101010。三个值都是从那张截图上一块块取出来的。 */
 :root[data-theme="dark"] {
-  --bg: #101010;
-  --bg-grad: linear-gradient(180deg, #171717 0%, #101010 38%, #101010 100%);
-  --card: rgba(35,35,35,.82);
-  --card-grad: linear-gradient(180deg, rgba(42,42,42,.86), rgba(31,31,31,.82));
-  --card-line: rgba(255,255,255,.12);
+  --bg: #131418;
+  --bg-grad: linear-gradient(180deg, #17181c 0%, #131418 42%, #131418 100%);
+  --card: rgba(28,31,36,.88);
+  --card-grad: linear-gradient(180deg, rgba(33,36,41,.92), rgba(26,29,34,.88));
+  --card-line: rgba(255,255,255,.07);
+  /* 底栏比页面**更深**一档（参考图就是这样：内容浮在底色上，导航沉下去）。
+     单独一个变量是因为它不只给 .tabbar 用，--shadow-float 那边也要对齐。 */
+  --bg-bar: #0d0e13;
   --row-bg: rgba(255,255,255,.055);
-  --text: #f2f2f2;
-  --sub: #a3a3a3;
-  --line: rgba(255,255,255,.10);
-  --rule: rgba(255,255,255,.07);
+  --text: #f2f3f5;
+  --sub: #9ba0a8;
+  --line: rgba(255,255,255,.09);
+  --rule: rgba(255,255,255,.06);
   --active: rgba(255,255,255,.10);
   --fill: rgba(255,255,255,.06);
   --accent: #c7c7c7;
@@ -5715,17 +5746,22 @@ body::after {
   --accent-soft: rgba(255,255,255,.12);
   --primary: #c7c7c7;
   --primary-ink: #151515;
+  /* 底栏选中：参考图里那颗是「一块比栏底略亮的圆角底 + 蓝色图标和文字」。
+     蓝取的是图上那份 #5b80fb（原图最饱和的几个像素都在 90,128,251 附近）。 */
+  --tab-sel-bg: #23252b;
+  --tab-sel-fg: #5b80fb;
   --shadow-card: inset 0 1px 0 rgba(255,255,255,.035), 0 8px 18px -16px rgba(0,0,0,.7);
   --shadow-raise: inset 0 1px 0 rgba(255,255,255,.05), 0 12px 24px -20px rgba(0,0,0,.8);
   --shadow-float: 0 -5px 14px -12px rgba(0,0,0,.55), 0 8px 20px -16px rgba(0,0,0,.6);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not([data-theme="dark"]) {
-    --bg: #101010;
-    --bg-grad: linear-gradient(180deg, #171717 0%, #101010 38%, #101010 100%);
-    --card: rgba(35,35,35,.82);
-    --card-grad: linear-gradient(180deg, rgba(42,42,42,.86), rgba(31,31,31,.82));
-    --card-line: rgba(255,255,255,.12);
+    --bg: #131418;
+    --bg-grad: linear-gradient(180deg, #17181c 0%, #131418 42%, #131418 100%);
+    --card: rgba(28,31,36,.88);
+    --card-grad: linear-gradient(180deg, rgba(33,36,41,.92), rgba(26,29,34,.88));
+    --card-line: rgba(255,255,255,.07);
+    --bg-bar: #0d0e13;
     --row-bg: rgba(255,255,255,.055);
     --text: #f2f2f2;
     --sub: #a3a3a3;
@@ -5739,6 +5775,8 @@ body::after {
     --accent-soft: rgba(255,255,255,.12);
     --primary: #c7c7c7;
     --primary-ink: #151515;
+    --tab-sel-bg: #23252b;
+    --tab-sel-fg: #5b80fb;
     --shadow-card: inset 0 1px 0 rgba(255,255,255,.035), 0 8px 18px -16px rgba(0,0,0,.7);
     --shadow-raise: inset 0 1px 0 rgba(255,255,255,.05), 0 12px 24px -20px rgba(0,0,0,.8);
     --shadow-float: 0 -5px 14px -12px rgba(0,0,0,.55), 0 8px 20px -16px rgba(0,0,0,.6);
@@ -5771,34 +5809,7 @@ body::after {
   box-shadow: 0 1px 3px rgba(0,0,0,.10);
 }
 
-/* ---------------- 设置页（2026-11-25） ----------------
-   「我的 → 设置」从弹层改成独立页（用户原话：「做成一个新的页面」）。
-
-   🔴 2026-11-25 修「子标题像窗格、像没加载完」：
-   以前这里按「`.card` 自带 16px」的假设写，只补了标题外边距。但 `.card`
-   在 0.53 的 Liquid Glass 一轮之后**自己是没有内边距的**（全 App 都靠内部
-   元素自己给，见上面那条「卡片内边距」的注释）。结果 `h2` 的 2px 外边距
-   直接把「颜色」顶在卡片圆角上：标题被卡沿切掉一点、左侧贴着边框，
-   分段条又铺满整张卡 —— 读起来像一块没渲染完的窗格。
-   这里把内边距补给卡片本身，卡里的标题、说明、分段条、行都从同一条
-   16px 基线开始；行不再缩成「卡里的小玻璃」，它就是这一段的最后一行。 */
-#settingsBody { padding: 14px 16px 8px; }
-#settingsBody h2 { margin: 0 0 6px; }
-#settingsBody .sub { margin: 0 0 12px; }
-#settingsBody .settings-segment { margin: 0; }
-/* 第二段（课表）和上面那组颜色之间留一口气，不然两个标题像连在一起。 */
-#settingsBody h2.set-gap { margin-top: 20px; }
-/* 行跟着卡片的 16px 走：`.card > .row` 那套 8px 外边距 + 玻璃底在这里会
-   变成「第二层卡片」，和上面的标题对不齐。铺平，只当一段可点区域。 */
-#settingsBody > .row {
-  margin: 0; padding: 10px 0;
-  background: transparent; border-radius: 0;
-}
-/* 这一行是页尾唯一一行，行底那条分隔线会贴着卡片下沿，看着像多画了一条框。 */
-#settingsBody .row::after { display: none; }
-/* 页面顶部那团光会往下压 30px，透过半透明的卡片把标题染成淡蓝 ——
-   正是「窗格」感的一半来源。设置页只有两张面，收短一点就够。 */
-#page-settings > .pagehead::before { bottom: -6px; }
+/* 外观两行（颜色 / 界面风格）就是普通设置行，样式由 `.setcard > .row` 统一给。 */
 
 /* 「我的 → 关于」那张卡现在是四整行（设置 / 版本 / 权限 / 关于本项目）。
    🔴 原来那条 `.about .row::after { display: none }` 是对的：那时卡里只有
@@ -5950,8 +5961,9 @@ html[data-theme="dark"][data-ui="immersive"] {
   --fill: rgba(255, 255, 255, .07);
   --shadow-card: inset 0 1px 0 rgba(255,255,255,.06), 0 8px 18px -16px rgba(0,0,0,.7);
   --shadow-float: inset 0 1px 0 rgba(255,255,255,.08), 0 -5px 14px -12px rgba(0,0,0,.6);
-  --bg: #10141a;
-  --bg-grad: linear-gradient(180deg, #161b22 0%, #10141a 38%, #10141a 100%);
+  --bg: #16181d;
+  --bg-grad: linear-gradient(180deg, #1a1c21 0%, #16181d 42%, #16181d 100%);
+  --bg-bar: #0f1115;
   --m-aura: radial-gradient(900px 560px at 62% -14%, rgba(96,132,190,.16), transparent 100%);
 }
 
@@ -5968,8 +5980,9 @@ html[data-theme="dark"][data-ui="liquid"] {
   --shadow-card: inset 0 1px 0 rgba(255,255,255,.10), 0 0 0 1px rgba(0,0,0,.30),
                  0 10px 24px -18px rgba(0,0,0,.8);
   --shadow-float: inset 0 1px 0 rgba(255,255,255,.12), 0 -6px 18px -12px rgba(0,0,0,.7);
-  --bg: #0c1016;
-  --bg-grad: linear-gradient(180deg, #121720 0%, #0c1016 38%, #0c1016 100%);
+  --bg: #101216;
+  --bg-grad: linear-gradient(180deg, #14161a 0%, #101216 42%, #101216 100%);
+  --bg-bar: #0a0b0f;
   --m-aura: radial-gradient(1100px 900px at 84% -10%, rgba(96,132,190,.18), transparent 100%),
             radial-gradient(950px 820px at -2% 108%, rgba(96,132,190,.10), transparent 100%);
 }
@@ -6128,11 +6141,19 @@ html[data-ui] #app.pg-run .pagehead {
       60 帧里每帧一次，低端机直接掉到 20 帧。 */
 .tab-pill {
   position: absolute;
-  top: 50%; left: 0;
-  width: 56px; height: 38px;
-  margin-top: -19px;
-  border-radius: 14px;
-  background: var(--card);
+  top: 4px; bottom: 4px; left: 0;
+  /* 和 `.tab::before`（选中那块横向椭圆）逐像素重合：高度靠 top/bottom 撑开，
+     宽度由 JS 按「格宽 - 8」写，见 attachTabDrag 的 pillWidth()。 */
+  width: 56px; height: auto;
+  /* 高度跟着栏走（top/bottom 各 4px），不再写死 38px —— 悬浮胶囊高度
+     是 var(--tab-h)=56px，减掉 8px 正好 48px，和 .tab::before 一致。
+     宽度仍由 JS 按「一格宽 - 8px」写，见 attachTabDrag 的 pillWidth()。 */
+  /* 形状要和 `.tab::before`（选中那块圆底）**逐像素重合**：拖动开始时
+     镜片接管，松手后交回圆底，两者尺寸差一点就会看到「跳一下」。
+     所以同样是 left/right/top/bottom 各 4px、radius 999px。
+     底色用 --tab-sel-bg，和静止时的选中态是同一个值。 */
+  border-radius: 999px;
+  background: var(--tab-sel-bg);
   box-shadow: 0 1px 3px rgba(0, 0, 0, .10), 0 0 0 .5px rgba(0, 0, 0, .05);
   transform: translate3d(-999px, 0, 0);   /* 初始藏到看不见的地方，由 JS 摆位 */
   opacity: 0;
@@ -6167,96 +6188,6 @@ html[data-ui="liquid"] .tab-pill {
    再加一条 transition 就是「追不上手」的经典形状（上游 0.59.0 踩过）。 */
 #app.tab-track .page { transition: none; }
 
-/* ==================================================================
-   外观选择器（设置页「界面风格」）
-   ==================================================================
-
-   🔴 缩略图必须能看出材质差别，不能只有三个名字。
-      54×40 的小方框里塞一条页头、两张卡、一条底栏 —— 就是这个 App 的
-      一屏结构。用户看的是「这三种分别长什么样」，不是「三个词」。 */
-.uish-h {
-  margin: 20px 0 8px; font-size: 13px; font-weight: 600;
-  color: var(--sub); letter-spacing: .2px;
-}
-.uish { display: flex; flex-direction: column; gap: 8px; }
-.uiopt {
-  display: flex; align-items: center; gap: 12px; width: 100%;
-  padding: 10px 12px; margin: 0; border: 0;
-  border-radius: var(--r-ctl);
-  background: var(--row-bg);
-  color: var(--text); font: inherit; text-align: left;
-  -webkit-tap-highlight-color: transparent;
-}
-.uiopt.on {
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-.uiopt-sw {
-  flex: 0 0 auto; width: 54px; height: 40px;
-  display: flex; flex-direction: column; gap: 3px;
-  padding: 4px; border-radius: 6px;
-  background: var(--uis-bg, linear-gradient(180deg, #fbfbfb, #f2f2f2));
-  overflow: hidden;
-}
-.uis-bar { height: 6px; border-radius: 3px; background: #fff; }
-.uis-card { height: 8px; border-radius: 3px; background: #fff; }
-.uis-tab { height: 5px; margin-top: auto; border-radius: 3px; background: #fff; }
-.uiopt-tx { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.uiopt-tx b { font-size: 14px; font-weight: 600; }
-.uiopt-tx em {
-  font-size: 12px; font-style: normal; color: var(--sub);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.uiopt.on .uiopt-tx em { color: var(--text); }
-/* 三档缩略图必须是「一眼看得出材质不同」，不能只是三个名字。
-   🔴 三块的**底色**要拉开：底色一样的话，上面那几条白杠永远长一样
-      （实测在浅色页里几乎分不出来，用户会以为选了没反应）。
-      极简=中性灰底 + 不透明白杠；沉浸=淡蓝底 + 半透白杠；
-      液态=饱和蓝底 + 很透的白杠 + 一道斜向高光。 */
-/* 极简：纯白卡，没有玻璃 —— 中性灰底上三块实心白 */
-.uiopt[data-ui-choice=""] .uiopt-sw { --uis-bg: linear-gradient(180deg, #ececec, #e2e2e2); }
-.uiopt[data-ui-choice=""] .uis-bar,
-.uiopt[data-ui-choice=""] .uis-tab {
-  background: #fff;
-  box-shadow: 0 0 0 .5px rgba(0,0,0,.10);
-}
-.uiopt[data-ui-choice=""] .uis-card {
-  background: #fff;
-  box-shadow: 0 0 0 .5px rgba(0,0,0,.10), 0 1px 2px rgba(0,0,0,.10);
-}
-/* 沉浸：乳玻璃 —— 淡蓝底上，卡面带底色、白边 */
-.uiopt[data-ui-choice="immersive"] .uiopt-sw {
-  --uis-bg: linear-gradient(180deg, #dae6f7 0%, #c9d9ef 100%);
-}
-.uiopt[data-ui-choice="immersive"] .uis-bar,
-.uiopt[data-ui-choice="immersive"] .uis-tab {
-  background: rgba(255,255,255,.78);
-  box-shadow: inset 0 1px 0 #fff, 0 0 0 .5px rgba(16,24,40,.10);
-}
-.uiopt[data-ui-choice="immersive"] .uis-card {
-  background: rgba(255,255,255,.62);
-  box-shadow: inset 0 .5px 0 #fff, inset 0 0 0 .5px rgba(255,255,255,.85),
-              0 1px 2px rgba(16,40,90,.20);
-}
-/* 液态：更透、边上有高光 —— 饱和蓝底上，卡面只有 .28 的白，靠白边立起来 */
-.uiopt[data-ui-choice="liquid"] .uiopt-sw {
-  --uis-bg: radial-gradient(120% 90% at 82% -10%, #cfe2ff 0%, transparent 60%),
-            linear-gradient(150deg, #c3d8f6 0%, #b0c9ee 52%, #c8dcf8 100%);
-}
-.uiopt[data-ui-choice="liquid"] .uis-bar,
-.uiopt[data-ui-choice="liquid"] .uis-tab {
-  background: linear-gradient(100deg, rgba(255,255,255,.92) 8%, rgba(255,255,255,.52) 46%, rgba(255,255,255,.95) 78%);
-  box-shadow: inset 0 1px 0 #fff, 0 0 0 .5px rgba(255,255,255,.70),
-              0 1px 3px rgba(16,40,90,.26);
-}
-.uiopt[data-ui-choice="liquid"] .uis-card {
-  background: linear-gradient(150deg, rgba(255,255,255,.70) 0%, rgba(255,255,255,.28) 34%, rgba(255,255,255,.44) 100%);
-  box-shadow: inset 0 .5px 0 rgba(255,255,255,.98), inset 0 0 0 .5px rgba(255,255,255,.92),
-              0 1px 2px rgba(16,60,120,.20);
-}
-.uiopt[data-ui] .uis-tab {
-  margin: 0 3px 2px; border-radius: 4px;
-}
 
 /* ==================================================================
    取快递页
@@ -6336,3 +6267,55 @@ html[data-ui="liquid"] .tab-pill {
    极简档 = 原来的 `--bg-grad`，所以这一条对默认外观零影响。 */
 :root { --pg-fill: var(--bg-grad); }
 html[data-ui] { --pg-fill: var(--m-aura, none), var(--bg-grad); }
+
+/* ---------------- 深色底栏：比页面再深一档（2026-12-03） ----------------
+   参考图里导航是「沉下去」的：页面 #131418，底栏 #0d0e13。
+   原来底栏用的是 `color-mix(--card 82%)`，深色下卡片本身是亮一档的
+   rgba(28,31,36)，混出来比页面**浅**，方向正好反了。
+   🔴 只覆盖极简档（没有 data-ui）。玻璃两档的底栏颜色来自 --m-tint-rgb，
+      那是它们自己的材质语言，不该被这段改掉。 */
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]):not([data-ui]) .tabbar {
+    background: color-mix(in srgb, var(--bg-bar, #0d0e13) 94%, transparent);
+  }
+  html:not([data-theme="light"]):not([data-ui]) #app.pg-run .tabbar {
+    background: var(--bg-bar, #0d0e13);
+  }
+}
+html[data-theme="dark"]:not([data-ui]) .tabbar {
+  background: color-mix(in srgb, var(--bg-bar, #0d0e13) 94%, transparent);
+}
+html[data-theme="dark"]:not([data-ui]) #app.pg-run .tabbar {
+  background: var(--bg-bar, #0d0e13);
+}
+
+/* 「我的」页内的设置分组卡：行项共用一条左边线，不做卡片套卡片。 */
+.setcard { padding: 14px 16px 8px; }
+.setcard > h2 { margin: 0 0 6px; }
+.setcard > .sub { margin: 0 0 8px; }
+
+.setcard > .row,
+.setcard > .row:first-child,
+.setcard > .row:last-child {
+  margin: 0;
+  padding: 10px 0;
+  background: transparent;
+  border-radius: 0;
+}
+/* 行底那条半像素线留着 —— 三行叠起来没有分隔线会读成一整段文字。
+   最后一行由 `.row:last-child::after { display:none }` 自己收掉。
+   🔴 `display:block` 必须显式写：`.card > .row::after { display:none }`（5165）
+      特异性和这一条一样高，只是写在前面 —— 光靠顺序它能被后面盖住，
+      但一来这里没声明就成了「不生效又看不出为什么」。 */
+.setcard > .row::after { display: block; left: 0; right: 0; }
+/* 最后一行必须显式收掉：`.row:last-child::after { display:none }`（5092）和
+   上面这条特异性一样高，而这条写在后面 —— 不补一句，最后一行底下会多一条
+   线，紧贴着卡片圆角，看着像卡片被切开。 */
+.setcard > .row:last-child::after { display: none; }
+/* 「设置」那一行右边写「浅色 · 液态玻璃」，能长到 120px 以上；
+   320 宽的机器上会被挤成省略号。给它一个可让位的上限。 */
+.setcard .rowend { flex: 0 1 auto; }
+.setcard .row .v.muted { font-size: 13px; }
+
+/* 「我的」页现在没有标题行右边那组图标按钮了（2026-12-04 起都收进下方的分组卡），
+   `.meacts` 留着不删是为了网页版/旧版留档；真实占位由内容自己决定。 */

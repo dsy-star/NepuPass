@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
      * build_apk.py 校验 DongYouTong/ 版本标识与网页版本一致。
      *    改版本号时这里必须同步更新。
      */
-    public static final String UA_TAG = " DongYouTong/0.4.0-beta1";
+    public static final String UA_TAG = " DongYouTong/0.4.0-beta2";
 
     private WebView web;
     /** 后台登录（2026-11-30）。只在测试/关闭时需要整体收掉。 */
@@ -425,9 +425,13 @@ public class MainActivity extends Activity {
 
     /** 将网页主题同步到系统栏，跟随系统时使用设备夜间模式。 */
     private static final String SYS_BAR_TOP_LIGHT = "#f7f7f7";
-    private static final String SYS_BAR_TOP_DARK = "#101010";
+    /* 深色系统栏 / 窗口底（2026-12-03）。必须和 web/app.css 里
+       `:root[data-theme="dark"]` 的 --bg 逐位一致 —— 这三处只要差一档，
+       打开 App / 回桌面那一下就能看见状态栏和页面之间有一条色带。
+       现在页面是 #131418（参考图取的近黑带一点蓝），底栏 #0d0e13 更深。 */
+    private static final String SYS_BAR_TOP_DARK = "#131418";
     private static final String SYS_BAR_BOTTOM_LIGHT = "#f7f7f7";
-    private static final String SYS_BAR_BOTTOM_DARK = "#101010";
+    private static final String SYS_BAR_BOTTOM_DARK = "#131418";
     private String themeMode = "system";
 
     /** **系统**此刻是不是深色。和用户选了哪个主题无关。

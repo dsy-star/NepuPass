@@ -29,7 +29,7 @@
      不认识的浏览器会忽略这一项，不影响别的。 -->
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
 <meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#101114" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#131418" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -1163,14 +1163,7 @@
               它原来挤在这里的理由是「这一页一屏只剩十几 px，插不了整行」，
               而本轮删掉了「版本」那一行（并进「检查更新」），正好腾出这一行
               —— 净增 0 行，一屏高度没变。 -->
-      <div class="meacts">
-        <button class="helpbtn" id="meHelp" aria-label="使用说明">
-          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.7 9.3a2.4 2.4 0 1 1 3.3 2.2c-.7.3-1 .8-1 1.6v.4"/><path d="M12 17v.1"/></svg>
-        </button>
-        <button class="ghost-btn autobtn" id="meAuto" aria-label="后台运行">
-          <svg viewBox="0 0 24 24"><path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="8.5"/></svg>
-        </button>
-      </div>
+      <!-- 帮助与后台自动入口现在归入下方同类分组卡。 -->
     </header>
 
     <div class="scroll">
@@ -1293,57 +1286,7 @@
                一卡通余额卡里 —— 提醒是针对那个余额的，离得近才有用。 -->
         </div>
 
-        <!-- ---------------- 第二张：课表在这台手机上怎么显示 ----------------
-             2026-11-15：上面那张（同步 / 学期 / 校历）说的是「学校那边的数据」，
-             这张说的是「这台手机怎么显示它」。原来六行挤在同一张卡里，
-             用户看不出哪几行是一件事 —— 原话「中间那几个感觉也太重复了」。
-             拆开之后每张三行，行数一样、高度只多一个卡间距
-             （身份卡合并省下的 54px 够付）。 -->
-        <div class="card">
-          <!-- 0.47.8：行名从「上课时间」改成「上课时间和提醒」。
-               提醒的入口没有单独占一行 —— 2026-11-01 起这一页就只剩十几 px 余量
-               （见 check_one_screen 量的 534 / 544），再插一行必挤破一屏。
-               提醒的提前量本来就是相对作息算的，跟在作息后面语义也顺。 -->
-          <button class="row tap" id="btnTimes">
-            <span class="k">上课时间和提醒</span>
-            <span class="v muted" id="meTimes">默认作息，可修改</span>
-          </button>
-          <!-- 0.48.1：用户 2026-11-07「小组件功能在哪，我没找到」。
-               找不到是必然的 —— 小组件**不在 App 里加**，得回桌面长按空白处。
-               App 里原来连一句说明都没有，等于做完了没人知道。
-               这一行只负责讲清楚怎么加，不做任何开关。 -->
-          <button class="row tap" id="btnWidget">
-            <span class="k">桌面小组件</span>
-            <span class="rowend">
-              <!-- 0.49.0：副标题加上「今日任务」——小组件现在也显示任务做到哪了，
-                   只写「今天几节课」会让人以为它还是原来那张只有课表的卡片。 -->
-              <span class="v muted">课表 + 积分任务</span>
-              <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-            </span>
-          </button>
-          <!-- 0.46.0：用户 2026-11-06「加上能隐藏单节课程的功能，再加上能自己
-               添加课程的功能」。
-               这两件事合成**一行**，不再各占一行：
-               ① 「我的」这一页 2026-11-01 就只剩十几 px 余量，再插两行必挤破一屏；
-               ② 它们本来就是同一件事的两面 —— 都在改「课表上该出现什么」，
-                  一个往上加、一个往下减，分成两个入口反而要用户猜「隐藏的去哪儿了」。
-               行名从「已隐藏的课程」改成「课程调整」：里面既有隐藏也有新增，
-               还叫「已隐藏」就把加课那半边藏住了。
-               🔴 这一行**始终显示**（以前只有藏过东西才出现）—— 它是「加课」唯一
-                  的常驻入口，跟着隐藏条数一起消失的话，没人能找到加课在哪。 -->
-          <button class="row tap" id="btnHidden">
-            <span class="k">课程调整</span>
-            <span class="rowend">
-              <span class="v muted" id="meHidden">加课 / 隐藏</span>
-              <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-            </span>
-          </button>
-          <!-- 2026-11-01：「今天是第 8 周（共 24 周）。周次不对就去「学期设置」
-               改开学日期。」原来是单独一条提示，占 50px。它说的就是上面那一行，
-               于是并进「学期设置」的副标题里（见 app.js 的 renderSemester），
-               整条删掉 —— 真机 360×712 上「我的」页正好差这 50px。 -->
-        </div>
-
+        <!-- 课表显示设置集中在同一张分组卡；学校数据与本机显示选项分开。 -->
         <!-- 学习通那一行 2026-10-22 删掉了：用户原话「跟现有的其他功能重复了」。
              它本来就是「学习」页学习通段的一个快捷方式，点过去还得再滚一次。
              账号相关的事挪进「账号管理」，那里只管连没连上，不重复作业列表。 -->
@@ -1398,120 +1341,35 @@
         </div>
       </div>
 
-      <div class="card about">
-        <!-- 2026-11-10：「问题反馈」和「清除本机缓存」并排。
-             为什么不新起一行 —— 「我的」这一页一屏只剩十几 px（见上面那段），
-             再插一行 40px 就必然挤破。两颗并排，高度一分不多。
-             🔴 顺序是「问题反馈」在前：它是用户遇到事时要找的，
-                清缓存一年点不了两次（用户 2026-11-01 原话：
-                「删除东西的功能你做的实在是显眼过头了」）。 -->
-        <!-- 2026-11-10 晚（第二版）：用户说「问题反馈入口放在了清理本机缓存
-             旁边了，太不显眼了」。
-             🔴 并排就是「两颗一样重」，而清缓存本来就该是最轻的 ——
-                所以不是把它做粗一点，是**让它单独占一行**。
-             高度没加：把下面「关于本项目」从整行收成半颗（和清缓存并排），
-                省下的 44px 正好给这一行。整张卡反而比第一版矮 12px。 -->
-        <!-- 2026-11-25：更新入口单独放在版本行下方；点击打开更新设置弹层，
-             自动检查开关、间隔和立即检查都在弹层里。 -->
-        <!-- 2026-11-25：用户「这个设置按钮点击后做成一个新的页面，不要在上面用这个
-             单独按钮的形式存在，在版本这个组件的上面（同一个框）起一个设置」。
-             ⇒ 标题行那颗齿轮按钮删掉了，改成这张卡里的第一整行。
-             🔴 它进的是独立二级页（`page-settings`），不是弹层 —— 用户明确要「新的页面」。
-             🔴 右边那行灰字是当前选中的颜色，让「设置」这一行也说清自己管什么；
-                真值由 renderSettingsPage() 写，HTML 里只留占位。 -->
-        <button class="row tap" id="rowSettings">
-          <span class="k">设置</span>
-          <span class="rowend">
-            <span class="v muted" id="meTheme">跟随系统</span>
-            <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-          </span>
-        </button>
-        <!-- 2026-11-30：原来这里是「设置 / 版本 / 检查更新」三行，用户要求
-             「把版本和检查更新两个进行合并，不要版本这一行了，在检查更新右侧的
-             解释栏那里标版本号，不再使用原来的（自动检查已开启 · 每次打开等）」。
-             ⇒ 「版本」整行删掉（省下 44px，正好给下面新加的「问题反馈」），
-               版本号挪到「检查更新」右边那栏（`#meUpdLast`，真值见 app.js 的
-               renderUpdSettingsState）。
-             🔴 那一栏原来写的是「自动检查已开启 · 每天一次」。那句话删掉不是
-                因为不重要，是因为它**只在弹层里有用** —— 弹层里就有这个开关，
-                站在这一行上问「自动检查开了没」的人，点一下就看到答案了；
-                而版本号是站在这里唯一想知道的（出问题时第一件要确认的事）。
-             🔴 `id="meUpdLast"` 一个字没改：外部判据按这个 id 找它。 -->
-        <button class="row tap upd-entry" id="meUpd" type="button">
-          <span class="k">检查更新</span>
-          <span class="rowend">
-            <span class="v muted" id="meUpdLast">v0.0.3</span>
-            <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-          </span>
-        </button>
-        <!-- 2026-11-30：用户「我的页顶部反馈单独移到下方改为『问题反馈』单独的
-             选项」。
-             ⇒ 从标题行那颗 32px 药丸（`#meFeedback`）搬到这里，占一整行。
-             🔴 id 仍然是 `meFeedback`：renderFeedbackEntry() 和
-                openFeedback 的绑定都按它找，搬位置不改名。
-             🔴 只在**装成 App 的这台手机**上出现（网页版没有 App 内 WebView，
-                点开只能跳新标签页，那是另一回事），由 renderFeedbackEntry()
-                控制 hidden —— 和「权限」同一套规矩。
-             🔴 它上面正好是「检查更新」、下面是「权限 / 关于本项目」：这三条都是
-                「有事才点」的低频入口，凑在一张卡的后半段，不跟账号信息抢位置。 -->
-        <button class="row tap" id="meFeedback" type="button" hidden>
-          <span class="k">问题反馈</span>
-          <span class="rowend">
-            <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-          </span>
-        </button>
-        <!-- 0.41.0：用户 2026-11-02「我的 加上 关于本项目 的这一栏，里面写上
-             本项目参考的项目及对应链接，再加上我的联系方式」。
-             这一行只做入口，内容在弹层（app.js 的 openAboutSheet）——
-             三条参考项目 + 许可 + 源码 + 联系，放不进行内，也不该放。 -->
-        <!-- 2026-11-10 晚：「关于本项目」从整行收成半颗（和清缓存并排）——
-             省下的 44px 给了「问题反馈」。右边那行灰字（网站 · 源码 ·
-             联系方式）就没了，它本来只是提示「点进去有什么」，而弹层第一屏
-             就是那些东西。`aboutSummary()` 找不到 `.v` 会自己 return（有判空）。 -->
-        <!-- 2026-11-10 晚（第三版）：用户原话「别把清理本机缓存和反馈放到一块了，
-             清理本机缓存平常很少用，你放深一些，反馈明显一些，放在关于本项目的上面」。
-             ⇒ 「清除本机缓存」搬进「关于本项目」弹层最底下（见 app.js 的 aboutHtml）。
-             这一排现在只剩一颗，就不再左右分列，居中当这一屏的页脚用。 -->
-        <!-- 2026-11-15：「权限」和「关于本项目」并排。
-             用户要「在我的界面加一个能看东油通需要的权限是否都打开的界面」。
-             🔴 为什么不新起一行：这一页一屏只剩十几 px（见上），
-                整行 44px 会把「关于本项目」顶出屏幕。
-                这一排本来就是「低频入口」，半颗按钮的位置正好。
-             🔴 它只在**装成 App 的这台手机**上出现（网页版没有系统权限这回事），
-                由 app.js 的 renderPermEntry() 控制 hidden。 -->
-        <!-- 2026-11-25：用户「把下面的权限，关于本项目也都做成版本这样的样式，
-             但是这两个显示可以和原来一样」。
-             ⇒ 从「两颗小半按钮并排」改成两条整行（和上面「版本」同一套 .row 样式，
-               一行 44px、右边一个 ›）。**点开之后的内容一个字没改**：
-               权限仍是 `page-perm` 那一页，关于仍是 openAboutSheet 弹层。
-             🔴 右边那颗 › 是这排唯一的视觉变化 —— 半按钮并排时靠位置表达可点，
-                变成整行之后要靠箭头，否则看着像普通文字。
-             🔴 `#rowAbout .v` 必须留着：aboutSummary() 往这里写「网站 · 源码 ·
-                联系方式」，找不到就 return（这行字就永远空着）。 -->
-        <button class="row tap" id="rowPerm" hidden>
-          <span class="k">权限</span>
-          <span class="rowend">
-            <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-          </span>
-        </button>
-        <button class="row tap" id="rowAbout">
-          <span class="k">关于本项目</span>
-          <span class="rowend">
-            <span class="v muted"></span>
-            <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-          </span>
-        </button>
-        <!-- 0.39.1：原来这两句是「数据来自学校教务系统，只做读取，不会提交任何
-             申请、选课或修改。账号密码只存在你电脑本地的服务里，不经过任何第三方
-             服务器。」—— 第一句在说数据来源和保证，用户看不出跟自己有什么关系；
-             第二句是架构说明（「服务」对他来说是什么？）。压成一句：只读 + 密码在哪。
-             0.41.0：这一句搬进「关于本项目」弹层的最下面 —— 「我的」页要腾地方，
-             而它本来就是这个项目的自我说明，跟参考项目、联系方式是同一件事。 -->
-        <!-- 清除本机缓存原来在这里（灰字、无箭头、和「关于本项目」并排）。
-             2026-11-10 晚第三版搬走了：用户要它「放深一些」，
-             现在在「关于本项目」弹层最底下（app.js 的 aboutHtml）。
-             这一页从此没有任何删除类按钮 —— 这是有意为之。 -->
+      <!-- 本机外观、课表显示、通知与支持入口按用途分组；账号与校园数据留在上方。 -->
 
+      <div class="card setcard">
+        <h2>外观</h2>
+        <p class="sub">颜色与界面材质，选中立刻生效。</p>
+        <button type="button" class="row tap" id="setTheme"><span class="k">颜色</span><span class="rowend"><span class="v muted" id="setThemeV">跟随系统</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <button type="button" class="row tap" id="setUi"><span class="k">界面风格</span><span class="rowend"><span class="v muted" id="setUiV">极简</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+      </div>
+
+      <div class="card setcard">
+        <h2>课表显示</h2>
+        <p class="sub">节次时间、自己加的课、桌面上的卡片。</p>
+        <button type="button" class="row tap" id="setTimes"><span class="k">上课时间和提醒</span><span class="rowend"><span class="v muted" id="setTimesV">默认作息，可修改</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <button type="button" class="row tap" id="btnHidden"><span class="k">课程调整</span><span class="rowend"><span class="v muted" id="meHidden">加课 / 隐藏</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <button type="button" class="row tap" id="btnWidget"><span class="k">桌面小组件</span><span class="rowend"><span class="v muted">课表 + 积分任务</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+      </div>
+
+      <div class="card setcard">
+        <h2>使用与通知</h2><p class="sub">后台检查、权限和版本更新。</p>
+        <button type="button" class="row tap" id="meAuto"><span class="k">后台自动</span><span class="rowend"><span class="v muted" id="meAutoV">已关闭</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <button type="button" class="row tap" id="rowPerm" hidden><span class="k">权限</span><span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <button type="button" class="row tap upd-entry" id="meUpd"><span class="k">检查更新</span><span class="rowend"><span class="v muted" id="meUpdLast">v0.0.3</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+      </div>
+
+      <div class="card setcard">
+        <h2>帮助与关于</h2>
+        <button type="button" class="row tap" id="meHelp"><span class="k">使用说明</span><span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <button type="button" class="row tap" id="meFeedback" hidden><span class="k">问题反馈</span><span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <button type="button" class="row tap" id="rowAbout"><span class="k">关于本项目</span><span class="rowend"><span class="v muted"></span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
       </div>
     </div>
   </section>
@@ -1539,28 +1397,8 @@
     </div>
   </section>
 
-  <!-- ================= 设置（「我的」→ 设置）=================
-       2026-11-25 用户：「这个设置按钮点击后做成一个新的页面，不要在上面用这个
-       单独按钮的形式存在」。
-
-       🔴 为什么是**页面**不是弹层：弹层（sheet）是「临时看一眼就关」，而颜色
-          这种选择是「改完一直生效」—— 它和「学期设置」「权限」是同一类东西，
-          都该有自己的一页、有返回。
-       🔴 内容和弹层时代一字未改：`#settingsBody` 由 app.js 的
-          renderSettingsPage() 按 CFG.theme 重画，点一下立刻生效并写回本机。
-       🔴 进页面必须走 switchTab('settings') —— 自己改 hidden 会让 CUR_PAGE、
-          底部高亮、系统返回键三处打架（和上面「权限」一样）。 -->
-  <section class="page" id="page-settings" hidden>
-    <header class="pagehead">
-      <button class="ghost-btn back" id="settingsBack" aria-label="返回我的">
-        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
-      </button>
-      <h1>设置</h1>
-    </header>
-    <div class="scroll">
-      <div class="card" id="settingsBody"><p class="tip">正在读…</p></div>
-    </div>
-  </section>
+  <!-- 我的页设置分组结束（2026-12-04：独立设置页取消，分组直接铺在「我的」里；
+       多项选择走底部弹层，见 app.js 的 openThemeSheet / openUiSheet） -->
 
 
   <!-- ================= 账号管理（「我的」→ 账号管理）=================

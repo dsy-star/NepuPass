@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 1;
+const APP_BETA_SEQ = 2;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -494,7 +494,9 @@ function applyTheme(mode) {
   }
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
   document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
-    meta.content = dark ? '#101010' : '#f7f7f7';
+    // 深色那格要和 :root[data-theme="dark"] 的 --bg 一致（2026-12-03 换底色），
+    // 不然状态栏会和页面差一档，看着像上层没跟上。
+    meta.content = dark ? '#131418' : '#f7f7f7';
   });
   // 🔴 这句放在最后是因为它只影响**原生外壳**（状态栏、导航栏、WebView 底色），
   //    网页的深浅在这之前已经算完画完了。
@@ -574,9 +576,9 @@ function applyUI() {
       if (pg) pg.classList.remove('scrolled');
     });
   }
-  // 「我的 → 设置」那行右边写着当前风格：不进去也知道现在用的是哪套。
-  const row = $('meTheme');
-  if (row && !row.dataset.themeOnly) row.title = '外观 · ' + (UI_LABELS[s] || '极简');
+  // 「我的 → 界面风格」那行右边写着当前风格：不进去也知道现在用的是哪套。
+  const row = $('setUi');
+  if (row) row.title = '界面风格 · ' + (UI_LABELS[s] || '极简');
 }
 
 /** 一条滚动监听，管所有页的「页头变厚」。
@@ -1905,7 +1907,7 @@ function visibleDays() {
    中间那格原来是「公告」，用户 2026-10-30 要求换成 WIKI —— 公告是低频内容，
    并进了「功能」页；攻略是新生天天翻的。 */
 const TABS = ['schedule', 'exams', 'wiki', 'campus', 'me'];
-const SUBPAGES = ['calendar', 'rooms', 'accounts', 'notice', 'services', 'perm', 'settings'];
+const SUBPAGES = ['calendar', 'rooms', 'accounts', 'notice', 'services', 'perm'];
 /* 子页是从哪个 tab 进去的 —— 返回时回那里，底部也要高亮那一个。
    原来只有校历/空教室两个、都挂在课表下，所以写死成 'schedule'；
    0.14.0 的「账号管理」是从「我的」进去的，再写死就会高亮错 tab。
@@ -1919,7 +1921,7 @@ const SUB_PARENT = { calendar: 'schedule', rooms: 'schedule',
                       // 2026-11-25：「设置」也挂在「我的」，同样是一次性的低频入口。
                       // 🔴 少了这一条，pgDirection 算不出方向 → 不进动效、返回键也
                       //    会回错地方（它的兜底是 'schedule'）。两处必须一起加。
-                      settings: 'me' };
+                      };
 
 /* 当前真正在显示哪一页。
    🔴 不能拿 `.tab.active` 反推：子页亮的是「课表」，在空教室页按返回
@@ -2648,8 +2650,23 @@ function attachTabDrag() {
     bar.appendChild(pill);
   }
 
-  let pillW = 0;
-  const pillWidth = () => (pillW || (pillW = pill.offsetWidth || 56));
+  /* 🔴 镜片宽度是**算出来的**，不是读 offsetWidth（2026-12-03）。
+     它现在要和 `.tab::before`（选中那块整格圆底）逐像素重合：
+     圆底是「格子宽 - 左右各 4px」，那镜片就得是同一个数。
+     读 offsetWidth 的话，CSS 里那个 56px 宽写死了，五格屏上是 71.6-8=63.6px
+     —— 差 7px，松手的一瞬间能看见镜片「缩一下」。
+     stepW() 会随旋转/换机型变，所以不缓存宽度，只缓存它算出来的结果。 */
+  /* 🔴 镜片宽度 = 格宽 - 8，和 `.tab::before`（选中那块横向椭圆）同值
+     （2026-12-03 用户定的是横向椭圆）。高度由 CSS 的 top/bottom 各 4px 撑开，
+     所以这里只管宽度。按 stepW() 算而不是读 offsetWidth：读出来的是 CSS 里
+     写的兜底值 56，五格屏上应该是 63.6，差 7px，松手能看到镜片缩一下。
+     会随旋转/换机型变，所以记着上一次的格宽，变了才重算。 */
+  let pillW = 0, pillWStep = 0;
+  const pillWidth = () => {
+    const w = stepW();
+    if (!pillW || pillWStep !== w) { pillWStep = w; pillW = Math.max(24, w - 8); }
+    return pillW;
+  };
 
   const clampPos = (p) => Math.max(0, Math.min(tabs.length - 1, p));
 
@@ -2665,7 +2682,12 @@ function attachTabDrag() {
   };
 
   const paintAt = (cx) => {
-    pill.style.transform = 'translate3d(' + Math.round(cx - pillWidth() / 2) + 'px,0,0)';
+    const w = pillWidth();
+    // 宽度偶尔也要跟上（首次摆位、横竖屏切换后）。写 width 会重排，
+    // 但只有值真的变了才写 —— 拖动时每帧都会走这里，不能每帧都改。
+    const css = w + 'px';
+    if (pill.style.width !== css) pill.style.width = css;
+    pill.style.transform = 'translate3d(' + Math.round(cx - w / 2) + 'px,0,0)';
   };
 
   // 按下点落在第几格
@@ -2865,11 +2887,13 @@ function attachTabDrag() {
       else pill.classList.remove('on');
     }
 
+    // 🔴 只有**真的横拖过**才吃掉后面那个 click（2026-12-03 修）。
+    //    原来这里无条件写 eatClick：手指只是点一下 tab，浏览器补发的那个
+    //    click 也被吃掉了 —— 症状就是「底栏只能按住滑动翻页，点不动」。
+    //    判据用 axis === 'x'（横拖定过轴）与 TRK.on（已经接管），
+    //    两者任一成立才说明「这一下是拖，不是点」。
+    if (axis === 'x' || tracked || TRK.on) eatClick = Date.now();
     axis = ''; tracked = false;
-    // 拖完之后浏览器一定还会补一个 click（手指抬起的位置正好是个 tab）。
-    // 那个 click 会让 switchTab 再跑一遍 —— 用户会看到「已经滑到了，
-    // 又滑一次」。所以在这 420ms 里把 click 吃掉。
-    eatClick = Date.now();
   };
 
   bar.addEventListener('touchend', end);
@@ -5374,13 +5398,7 @@ $('calBack').addEventListener('click', () => switchTab('schedule'));
 // 后台自动（0.50.0 v9）：入口从学习页搬来「我的」标题行右边。
 // 它管着学习通和积分任务两件事，本来就该是「这台手机的设置」，不是某个页面的按钮。
 $('meAuto').addEventListener('click', () => openAutoSheet());
-/* 设置（2026-11-25）：「我的」那张卡里的第一整行，进的是独立二级页。
-   用户要求「做成一个新的页面，不要在上面用这个单独按钮的形式存在」——
-   所以这里只有一句「先重画、再切页」，弹层那套不再用。
-   🔴 必须先 renderSettingsPage() 再 switchTab()：反过来的话切过去会先看到
-     「正在读…」。两个都是同步的，顺序在这里是可见的差别。 */
-$('rowSettings').addEventListener('click', () => { renderSettingsPage(); switchTab('settings'); });
-$('settingsBack').addEventListener('click', () => { switchTab('me'); });
+/* 外观分组位于「我的」页，直接操作，不再跳转二级设置页。 */
 
 /* 「说明」（2026-11-25）：本地版使用说明。
  *
@@ -7634,83 +7652,78 @@ async function queryRooms() {
  *     多一步确认，用户只会以为自己没点上。
  *  🔴 `meTheme` 那行灰字也在这里一起改：它和本页说的是同一件事，只在
  *     renderMe 里改的话，用户返回「我的」之前那一行还是旧值。 */
-function renderSettingsPage() {
-  const modes = [
-    ['light', '浅色'], ['dark', '深色'], ['system', '跟随系统'],
-  ];
+/* 更新「我的」页每条设置的**当前值**，并把多选项的行绑到它自己的底部弹层。
+ *
+ * 2026-12-04 用户：「我的页内的每一条设置和之前一样只占一行，如果那个设置有
+ * 多个选项的，以从下往上的底部弹窗形式展示，提供选择」。
+ * ⇒ 外观不再是内联铺着的三颗按钮 + 三张缩略图，而是两行（颜色 / 界面风格），
+ *   点进去用 openPick 起底部弹层 —— 和「后台自动」「上课时间和提醒」同一套。
+ *   一页里出现第二种控件形态，用户就要重新学一遍怎么改设置。
+ *
+ * 🔴 绑定必须幂等：renderMe 会被切页、同步、更新回调反复调用，
+ *    每次都 addEventListener 会让一次点击弹 N 次。用 `dataset.bound` 挡住。
+ */
+function paintSetRows() {
   const theme = THEME_MODES.includes(CFG.theme) ? CFG.theme : 'system';
   const ui = uiStyleNow();
-  const body = $('settingsBody');
-  if (body) {
-    body.innerHTML =
-      '<h2>颜色</h2>' +
-      '<p class="sub">浅色、深色，或者跟着系统的夜间模式走。选了立刻生效。</p>' +
-      '<div class="settings-segment" role="group" aria-label="颜色模式">' +
-      modes.map(([value, label]) => '<button type="button" class="settings-option' +
-        (theme === value ? ' active' : '') + '" data-theme-choice="' + value + '"' +
-        (theme === value ? ' aria-pressed="true"' : ' aria-pressed="false"') +
-        '>' + label + '</button>').join('') +
-      '</div>' +
-      // 界面风格（2026-12-03）。三颗缩略图而不是三个词 —— 用户要判断的是
-      // 「这三种分别长什么样」，光看名字看不出来。缩略图里塞的是一条页头、
-      // 两张卡、一条底栏，就是这个 App 一屏的结构。
-      // 🔴 紧跟在「颜色」后面：这两件事是一起定的（明暗 + 材质），
-      //    中间夹别的段，用户会以为界面风格管的是别处。
-      '<h2 class="set-gap">界面风格</h2>' +
-      '<p class="sub">只换玻璃的厚薄，不换颜色。选了立刻生效。</p>' +
-      '<div class="uish" role="radiogroup" aria-label="界面风格">' +
-      UI_CHOICES.map(([v, name, desc]) => '<button type="button" class="uiopt' +
-        (ui === v ? ' on' : '') + '" data-ui-choice="' + v + '"' +
-        ' role="radio" aria-checked="' + (ui === v ? 'true' : 'false') + '">' +
-          '<span class="uiopt-sw" aria-hidden="true"><i class="uis-bar"></i>' +
-            '<i class="uis-card"></i><i class="uis-card"></i><i class="uis-tab"></i></span>' +
-          '<span class="uiopt-tx"><b>' + name + '</b><em>' + desc + '</em></span>' +
-        '</button>').join('') +
-      '</div>' +
-      // 这句不是免责声明，是回答「为什么不更透一点」——用户看到卡片半透
-      // 一定会想要「再透点」，先把代价说在前面。
-      '<p class="tip note">卡片保持实色：课表一屏几十格，每格都上背景模糊会卡，字也会发灰。</p>' +
-      // 课表：没绑定教务的时候「我的」里那一整块是 hidden 的，缓存下来的课表
-      // 就成了改不了时间的死数据 —— 作息放在这里，登录与否都能调。
-      '<h2 class="set-gap">课表</h2>' +
-      '<p class="sub">左侧节次栏的起止时间，上课提醒也按它算。</p>' +
-      '<button type="button" class="row tap" id="setTimes">' +
-        '<span class="k">上课时间和提醒</span>' +
-        '<span class="rowend">' +
-          '<span class="v muted" id="setTimesV">' + timesLabel() + '</span>' +
-          '<svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>' +
-        '</span>' +
-      '</button>';
-    body.querySelectorAll('[data-theme-choice]').forEach((button) => {
-      button.addEventListener('click', () => {
-        applyTheme(button.dataset.themeChoice);
-        store.set(KEY.settings, CFG);
-        // 整页重画，不只改 active 类：选中态、aria、右边那行灰字要一起变，
-        // 分两处改一定会漏（弹层那版只改 active，`meTheme` 就漏了）。
-        renderSettingsPage();
-      });
-    });
-    body.querySelectorAll('[data-ui-choice]').forEach((button) => {
-      button.addEventListener('click', () => {
-        const v = String(button.dataset.uiChoice || '');
-        CFG.uiStyle = UI_STYLES.indexOf(v) >= 0 ? v : '';
-        store.set(KEY.settings, CFG);
-        applyUI();
-        renderSettingsPage();
-      });
-    });
-    const setTimes = body.querySelector('#setTimes');
-    if (setTimes) setTimes.addEventListener('click', openTimesSheet);
-  }
-  const hint = $('meTheme');
-  if (hint) {
-    // 这一行现在同时说两件事：颜色 + 风格。极简时不带风格那半句 ——
-    // 「跟随系统 · 极简」读起来像两个都要管，而极简就是「没换风格」。
-    hint.textContent = (THEME_LABELS[theme] || '跟随系统') + (ui ? (' · ' + UI_LABELS[ui]) : '');
+  const tv = $('setThemeV');
+  if (tv) tv.textContent = THEME_LABELS[theme] || '跟随系统';
+  const uv = $('setUiV');
+  if (uv) uv.textContent = UI_LABELS[ui] || '极简';
+  const tb = $('setTheme');
+  if (tb && !tb.dataset.bound) { tb.dataset.bound = '1'; tb.addEventListener('click', openThemeSheet); }
+  const ub = $('setUi');
+  if (ub && !ub.dataset.bound) { ub.dataset.bound = '1'; ub.addEventListener('click', openUiSheet); }
+
+  const st = $('setTimesV');
+  if (st) st.textContent = timesLabel();
+  const b = $('setTimes');
+  if (b && !b.dataset.bound) { b.dataset.bound = '1'; b.addEventListener('click', openTimesSheet); }
+
+  // 「课程调整」副标题只报「有变化」的那一半；什么都没改过就说「加课 / 隐藏」。
+  // 这段原来是 renderMe 里算的，跟着这一行一起搬过来。
+  const hud = $('meHidden');
+  if (hud) {
+    const hid = CFG.hidden || [];
+    const hidSlots = CFG.hideSlots || [];
+    const mineN = myCourses().length;
+    const parts = [];
+    if (mineN) parts.push('加了 ' + mineN + ' 节');
+    if (hid.length) parts.push('藏了 ' + hid.length + ' 门');
+    if (hidSlots.length) parts.push('藏了 ' + hidSlots.length + ' 节');
+    hud.textContent = parts.length ? parts.join(' · ') : '加课 / 隐藏';
   }
 }
 
+/* 「颜色」那一行 → 底部弹层三选一。
+ * 取消（点遮罩 / 返回键 / 取消）拿到 null，一个字符都不写。 */
+async function openThemeSheet() {
+  const cur = THEME_MODES.includes(CFG.theme) ? CFG.theme : 'system';
+  const id = await openPick('颜色', '选了立刻生效，底栏和系统栏一起换。', [{
+    items: THEME_MODES.map((v) => ({ id: v, name: THEME_LABELS[v] })),
+  }], cur);
+  if (id === null) return;
+  applyTheme(id);
+  store.set(KEY.settings, CFG);
+  paintSetRows();
+}
+
+/* 「界面风格」那一行 → 底部弹层三选一。
+ * 名字后面带半句说明：只写「沉浸光感」猜不出是什么，只写说明又没有称呼。 */
+async function openUiSheet() {
+  const cur = uiStyleNow();
+  const id = await openPick('界面风格', '只换玻璃的厚薄，不换颜色。', [{
+    items: UI_CHOICES.map(([v, name, desc]) => ({ id: v, name: name + ' · ' + desc })),
+  }], cur);
+  if (id === null) return;
+  CFG.uiStyle = UI_STYLES.indexOf(id) >= 0 ? id : '';
+  store.set(KEY.settings, CFG);
+  applyUI();
+  paintSetRows();
+}
+
 function renderMe() {
+  paintSetRows();
   renderUpdSettingsState();
   const oldLogin = document.querySelector('#meUnbound .bindcard');
   if (oldLogin) oldLogin.hidden = true;
@@ -7728,9 +7741,7 @@ function renderMe() {
   // renderPermEntry 那个函数，因为两者出现条件不同（权限要读得到状态，
   // 反馈只要能开窗口）。
   renderFeedbackEntry();
-  // 「设置」那行右边的灰字（2026-11-25）：写着当前选的颜色，
-  // 这样不用点进去也知道现在是什么模式。真值只在 THEME_LABELS 里有一份。
-  $('meTheme').textContent = THEME_LABELS[CFG.theme] || '跟随系统';
+  // 外观两行的当前值由 paintSetRows() 写，这里不再重复。
   const bound = !!(DATA && DATA.profile && DATA.profile.studentId);
   $('meBound').hidden = !bound;
   $('meUnbound').hidden = bound;
@@ -7801,23 +7812,9 @@ function renderMe() {
   $('meSemester').textContent = (gl ? gl + ' · ' : '') +
     mdDot(curStart) + ' 开学';
 
-  const tt = times();
-  const first = tt.find((x) => x[0]);
-  $('meTimes').textContent = timesLabel() +
-    (CFG.times && first ? '（第1节 ' + first[0] + '）' : '');
-
-  // 🔴 0.46.0：「课程调整」这一行**常显** —— 它是「自己加课」唯一的常驻入口。
-  //    以前只有藏过课才出现，现在跟着隐藏条数一起藏着的话，
-  //    想加课的人根本没有地方可点。
-  //    副标题只报「有变化」的那一半；什么都没改过就说「加课 / 隐藏」。
-  const hid = CFG.hidden || [];
-  const hidSlots = CFG.hideSlots || [];
-  const mineN = myCourses().length;
-  const parts = [];
-  if (mineN) parts.push('加了 ' + mineN + ' 节');
-  if (hid.length) parts.push('藏了 ' + hid.length + ' 门');
-  if (hidSlots.length) parts.push('藏了 ' + hidSlots.length + ' 节');
-  $('meHidden').textContent = parts.length ? parts.join(' · ') : '加课 / 隐藏';
+  // 2026-12-03：「上课时间和提醒」「课程调整」两行搬进设置页了，
+  // 它们右边那行灰字由 paintSetRows() 写（renderSettingsPage 里会调）。
+  // 「我的」这一页从此只管身份与数据。
 
   // 把「按这个开学日期算，现在是第几周」直接写出来。
   // 周次是靠开学日期推的，学校实际开学日期差一周，整张课表就整体错一周 ——
@@ -9084,7 +9081,8 @@ $('btnWidget').addEventListener('click', () => {
  * （寒暑假前后各一次很常见）就再也没地方改了，课表和提醒会一起错。
  * 所以改成：默认不展开，只留一行小字入口，点开才是原来那十行 + 保存。
  * 弹层一进来就是提醒，跟用户要的样子一致；功能也没丢。 */
-$('btnTimes').addEventListener('click', openTimesSheet);
+/* 2026-12-03：「上课时间和提醒」那颗按钮在设置页里，绑定挪进 paintSetRows() ——
+   它是静态 HTML，页面加载时就存在，但那颗按钮的 click 需要幂等（只绑一次）。 */
 
 /** 提醒 + 改作息的弹层。原来只挂在「我的 → 上课时间和提醒」那颗按钮上，
  *  而那颗按钮在没绑定教务时整块是 hidden 的；设置页也要能进来，所以抽成函数。 */
@@ -9124,7 +9122,7 @@ function openTimeEdit() {
     CFG.timesSource = '';
     store.set(KEY.settings, CFG);
     $('sheetMask').hidden = true;
-    renderSchedule(); renderMe(); renderSettingsPage();
+    renderSchedule(); renderMe();
     // 作息变了，提醒时间也要跟着变 —— 不重推的话，明天的提醒还是按旧作息算的。
     remindPush(true);
     toast('已恢复默认时间');
@@ -9140,7 +9138,7 @@ function openTimeEdit() {
     CFG.timesSource = 'manual';
     store.set(KEY.settings, CFG);
     $('sheetMask').hidden = true;
-    renderSchedule(); renderMe(); renderSettingsPage();
+    renderSchedule(); renderMe();
     remindPush(true);
     toast('已保存');
   });
@@ -10617,6 +10615,15 @@ function autoRepaint() {
   // ⇒ 只剩颜色能表达开没开，所以 `.on` 这一句现在是**唯一**的反馈，
   // 不能再挂在 v 的判空后面（v 已经不存在了）。
   b.classList.toggle('on', on);
+  // 2026-12-03：这行从此挂在设置页（`.row` 里），靠一句话说清状态。
+  // 口径和原来标题行那颗按钮一样：两个开关只要开了一个就算「在跑」。
+  const v = $('meAutoV');
+  if (v) {
+    v.textContent = a.wtOn && a.cxOn ? '学习通 + 积分任务'
+      : a.wtOn ? '只做积分任务'
+      : a.cxOn ? '只查学习通'
+      : (a.kickOn ? '只在打开时补做' : '已关闭');
+  }
 }
 
 /* ---------------- 学习通收件箱（通知中心） ----------------
@@ -19061,12 +19068,17 @@ const FEATS = [
      三颗 ⇒ `flex: 1 1 0` 三等分，仍然一行 CSS 都不用加。 */
   { id: 'wash', name: '胖乖生活' },
   /* 2026-12-03：取快递。
-     四颗 ⇒ 超过 FEAT_FIT_MAX，选择条自动改成「按内容宽 + 横滑」
-     （`.featseg[data-many]`），仍然不用改 CSS。 */
+     四颗 ⇒ 正好等于 FEAT_FIT_MAX（4），四等分铺满整条；
+     第 5 颗起才会转成「按内容宽 + 横滑」（`.featseg[data-many]`），
+     仍然不用改 CSS。 */
   { id: 'parcel', name: '取快递' },
 ];
-/** 最多并排几颗。超过这个数就改成横向滑动（用户 2026-11-29 的规矩）。 */
-const FEAT_FIT_MAX = 3;
+/** 最多并排几颗。超过这个数就改成横向滑动。
+ *  2026-11-29 定的是 3；2026-12-03 用户看真机截图后要求「四个选项按比例
+ *  铺满整个胶囊条」—— 四颗等分在 390pt 下每颗 85pt，最长那颗「趣智校园」
+ *  是 4 个字（约 52pt）+ 20pt 内边距，还留着 13pt 余量，不会截断。
+ *  所以上限抬到 4，第 5 颗起才横滑。 */
+const FEAT_FIT_MAX = 4;
 
 /** 当前该显示哪一块。存的值不在 `FEATS` 里就退回第一块 ——
  *  以后删掉某个功能时，用户本机存着那个 id，不兜底的话这一页会全空白。 */
@@ -19083,7 +19095,7 @@ function renderFeatSeg() {
   if (!box) return;
   const cur = curFeat();
   // 只有一颗功能时不打 data-many：一颗要占满整条（`flex: 1 1 0` 已经是
-  // 这个效果）。超过 3 颗才换成「按内容宽 + 横滑」，见 app.css 的 `.featseg`。
+  // 这个效果）。超过 FEAT_FIT_MAX 颗才换成「按内容宽 + 横滑」，见 app.css。
   if (FEATS.length > FEAT_FIT_MAX) box.dataset.many = '1';
   else delete box.dataset.many;
   let html = '';

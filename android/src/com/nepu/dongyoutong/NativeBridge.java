@@ -3,6 +3,7 @@ package com.nepu.dongyoutong;
 import android.app.AlarmManager;
 import android.app.NotificationManager;
 import android.app.job.JobScheduler;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -1313,18 +1314,39 @@ public class NativeBridge {
     /** 跳到系统的「通知使用权」设置页，让用户自己去开。 */
     @JavascriptInterface
     public void parcelNotifSettings() {
+        // 🔴 action 的正确字面量**带 ACTION_**（2026-12-03 实测）：
+        //    `javap -constants android.provider.Settings` 给出
+        //    ACTION_NOTIFICATION_LISTENER_SETTINGS =
+        //    "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
+        //    常量名里那段 ACTION_ 是值的一部分，不是命名失误。上一版照着
+        //    「常量名不是 action 名」的猜测去掉 ACTION_，结果系统不认，
+        //    于是落进下面的 catch，一路退回「设置主页」—— 用户看到的就是
+        //    「点去开启，打开的是设置首页」。
+        Context c = web.getContext();
+        // 先试「直接落到本应用那一项」（Android 11 起才有这个页面）：
+        // 用户真正要打的是我们自己那个开关，不是一长串通知使用权列表。
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent it = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS);
+                it.putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                        new ComponentName(c, ParcelListener.class).flattenToString());
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                c.startActivity(it);
+                return;
+            } catch (Throwable ignored) {
+                // 厂商把这一页裁了（EMUI / 部分 ColorOS）：掉到下面的总列表
+            }
+        }
         try {
-            // 🔴 这个 action 的字面量是 android.settings.NOTIFICATION_LISTENER_SETTINGS，
-            //    写成 "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS" 是**打不开的**
-            //    （常量名不是 action 名）。这里直接写字面量，避免以后改错。
-            Intent it = new Intent("android.settings.NOTIFICATION_LISTENER_SETTINGS");
+            Intent it = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
             it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            web.getContext().startActivity(it);
+            c.startActivity(it);
         } catch (Throwable t) {
+            // 连总列表都打不开（极少数定制系统）：退回设置主页，至少不是什么都不发生
             try {
                 Intent it = new Intent(Settings.ACTION_SETTINGS);
                 it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                web.getContext().startActivity(it);
+                c.startActivity(it);
             } catch (Throwable ignored) {
             }
         }
