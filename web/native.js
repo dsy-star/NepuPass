@@ -6967,6 +6967,17 @@
     SECRET: 'nFU9pbG8YQoAe1kFh+E7eyrdlSLglwEJeA0wwHB1j5o=',
   };
 
+  /** 通用小票接口的金额单位：**分**。
+   *
+   *  实测定案（2026-12-03，用户真机截图）：`tokenCoin/userTokenCoins` 回
+   *  `totalAmount=3500 / principalAmount=1500 / presentAmount=2000`，而官方
+   *  「我的」页显示「小票 ¥35.0」，且 1500+2000=3500 自洽 ⇒ 三个字段都是分。
+   *  H5 通用小票页印的是「余额 3500 点」，那是它把「点」当 1/100 元直接印，
+   *  不是我们读错了字段。
+   *  ⚠️ 只给这三个字段用。账号余额（`user/info` 的 `balance`）走的是另一套
+   *  接口，单位没在这里验证过，别顺手一起除。 */
+  var WASH_COIN_UNIT = 100;
+
   /** 「能当整数用吗」。和趣智校园的 qzInt 是同一件事 —— 直接复用，
    *  不另写一份：两套实现迟早对「字符串 '12abc' 算不算 12」给出不同答案。 */
   var intOrNull = qzInt;
@@ -7525,11 +7536,18 @@
           shopId: x.shopId == null ? '' : String(x.shopId),
           machine: '',
           coin: coin,
-          money: n,
-          principal: p,
-          present: g,
+          money: n == null ? null : n / WASH_COIN_UNIT,
+          principal: p == null ? null : p / WASH_COIN_UNIT,
+          present: g == null ? null : g / WASH_COIN_UNIT,
         });
       }
+      // 🔴 接口给的是「分」，不是元（2026-12-03 真机截图定案）：
+      //    接口 3500 / 本金 1500 / 赠送 2000 ↔ 官方「我的」页 小票 ¥35.0，
+      //    1500+2000=3500 自洽 ⇒ 三个字段一起除 100。H5 那边写「余额 3500 点」
+      //    是因为它把「点」当 1/100 元直接印，不是我们读错了。
+      total = total / WASH_COIN_UNIT;
+      all = all / WASH_COIN_UNIT;
+      gift = gift / WASH_COIN_UNIT;
       // 🔴 三态要分清，否则界面只能说「没读到」：
       //    数组为空      → 小票余额就是 0（这人没充过），total 给 0；
       //    有记录都能解析 → 合计；
