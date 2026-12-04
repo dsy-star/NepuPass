@@ -329,6 +329,22 @@ def verify(apk):
         for name in ("classes.dex", "assets/web/index.html", "assets/web/app.js", "assets/web/native.js"):
             if name not in names:
                 raise SystemExit("APK 内缺少 %s" % name)
+        dex = zf.read("classes.dex")
+    # 🔴 这条断言是 0.4.0-v3 那次事故换来的。
+    #
+    # WebView 的 addJavascriptInterface 靠反射读 @JavascriptInterface 注解来决定
+    # 哪些方法暴露给 JS。R8 默认把注解属性整个丢掉，注解一没，window.Android 还在
+    # 但上面一个方法都调不到 —— App 能启动、界面正常，可是「账号连接全是空的」
+    # 「此功能需在东油通 Android 版使用」，看起来像学校接口挂了，其实和网络无关。
+    #
+    # 打包能过、签名能过、装上能开，唯独功能全废，而且只有 R8 会这样（D8 不裁）。
+    # 所以放在打包最后一步拦一下：注解不在就直接失败，别产出这种包。
+    if lib_jars() and b"Landroid/webkit/JavascriptInterface;" not in dex:
+        raise SystemExit(
+            "dex 里没有 @JavascriptInterface 注解：R8 把注解属性裁掉了，"
+            "打出来的包 WebView 桥会全废（界面正常、功能全空）。"
+            "检查 android/proguard-rules.pro 是否还有 -keepattributes *Annotation*。"
+        )
     print("APK 校验通过：%s" % apk)
 
 

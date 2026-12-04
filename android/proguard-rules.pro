@@ -8,6 +8,26 @@
 
 -keep class com.nepu.dongyoutong.** { *; }
 
+# 🔴 不写这条，App 会是「能启动但所有原生功能都没了」的样子。
+#
+# R8 默认会把**注解属性整体丢掉**（-keep 只保类和方法，不保 attributes）。
+# 而 WebView 的 addJavascriptInterface 是**靠反射读 @JavascriptInterface 注解**
+# 来决定哪些方法能暴露给 JS 的 —— 注解一没，window.Android 这个对象还在，
+# 但上面一个方法都调不到。表现就是 native.js 的入口守卫
+# `typeof window.Android.req !== 'function'` 直接 return，整个数据层不加载，
+# 于是「此功能需在东油通 Android 版使用」「请在东油通 App 内打开教务登录」，
+# 账号连接全是空的。看起来像学校接口挂了，其实是这一个 attribute 没了。
+#
+# 验法是数 dex 里的注解字符串：
+#   dexdump classes.dex | grep -c 'Landroid/webkit/JavascriptInterface;'   # 必须 >= 1
+# 用 D8 时默认保留，换成 R8 之后才踩到，所以第一次出包没有发现。
+-keepattributes *Annotation*
+
+# 顺带把调试和反射常用的一起保住：崩溃栈要有行号、注解处理器和 Gson 那类
+# 库要 Signature，Kotlin 元数据在依赖里，保住免得以后加库再踩。
+-keepattributes Signature, InnerClasses, EnclosingMethod
+-keepattributes Exceptions, SourceFile, LineNumberTable
+
 # AppGlance：只保公开入口。内部实现（Client / EventCoding / HttpTransport
 # 等）允许 R8 收缩和内联 —— 它自己的 proguard.txt 声明了
 # "uses no reflection and no serialization by name"，所以裁掉是安全的。

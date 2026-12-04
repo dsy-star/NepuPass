@@ -59,6 +59,40 @@ logcat 里会出现一行 `androidx.startup's InitializationProvider isn't in th
 （这也正是我们不往 manifest 里写那个 provider 的原因：aapt2 没有 manifest merge，
 `${applicationId}` 占位符不会被替换，写进去反而会让 APK 一启动就崩。）
 
+## 第 5 条坑（最贵的一条，会毁掉整个 App）
+
+**换成 R8 之后必须写 `-keepattributes *Annotation*`，否则 `@JavascriptInterface` 全没。**
+
+R8 默认会把注解属性整个裁掉（`-keep` 只保住类和方法，不保 attributes），而
+WebView 的 `addJavascriptInterface` 是**靠反射读注解**决定哪些方法暴露给 JS 的。
+注解一没：`window.Android` 这个对象还在（所以 `!!window.Android` 是 true，
+不报错也不崩），但上面一个方法都调不到。于是 `web/native.js` 开头的守卫
+`typeof window.Android.req !== 'function'` 直接 return，整个数据层不加载 ——
+表现是「此功能需在东油通 Android 版使用」「请在东油通 App 内打开教务登录」、
+账号连接全是空的、课表同步不了。看着像学校接口挂了，其实和网络无关。
+
+用 D8 时默认保留，换 R8 之后才踩到，所以第一次出包没发现。
+
+验法（现在是 `build_apk.py` 的 `verify()` 自动做的，不合格直接不出包）：
+
+```bash
+dexdump classes.dex | grep -c 'Landroid/webkit/JavascriptInterface;'   # 必须 >= 1
+```
+
+或直接数字节：
+
+```python
+zipfile.ZipFile("x.apk").read("classes.dex").count(b"Landroid/webkit/JavascriptInterface;")
+```
+
+正确写法见 `android/proguard-rules.pro`：
+
+```
+-keepattributes *Annotation*
+-keepattributes Signature, InnerClasses, EnclosingMethod
+-keepattributes Exceptions, SourceFile, LineNumberTable
+```
+
 ## 体积
 
 R8 之后 dex 从 191 KB 涨到约 302 KB，方法数 1,437 → 约 2,160。
