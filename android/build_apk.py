@@ -345,6 +345,18 @@ def verify(apk):
             "打出来的包 WebView 桥会全废（界面正常、功能全空）。"
             "检查 android/proguard-rules.pro 是否还有 -keepattributes *Annotation*。"
         )
+    # 🔴 这条断言是 0.4.1 那次事故换来的。
+    #
+    # 构建时给了写键，dex 里就必须真的有它。0.4.1 是「环境变量/secret 都没给 →
+    # GlanceKey.VALUE 编译成空串 → startGlance 直接 return」：包能装能跑、界面
+    # 全对，只是永远不上报，面板上「在线状态」「版本」两栏一直是空的，从外面
+    # 完全看不出来。链路上任何一环把键弄丢（yml 引用了不存在的 secret、shell
+    # 里忘了 export、变量名写错），都靠这一句当场抓住。
+    if GLANCE_KEY and b"glance_live_" not in dex:
+        raise SystemExit(
+            "给了 DONGYOU_GLANCE_KEY 但 dex 里没有它：统计是废的（面板不会有在线状态和版本）。"
+            "检查 write_glance_key() 是否真的拿到键、GlanceKey 是否被编译进 dex。"
+        )
     print("APK 校验通过：%s" % apk)
 
 
@@ -352,7 +364,20 @@ def main():
     parser = argparse.ArgumentParser(description="本地编译并签名东油通 APK")
     parser.add_argument("--clean", action="store_true", help="清理本地 build 目录")
     parser.add_argument("--debug", action="store_true", help="生成可调试 APK")
+    parser.add_argument("--no-stats", action="store_true",
+                        help="故意出一版不带 AppGlance 统计的包（不给 DONGYOU_GLANCE_KEY 时用）")
     args = parser.parse_args()
+    # 🔴 2026-12-04 加：0.4.1 就是这么发出去的 —— 本地没设 DONGYOU_GLANCE_KEY，
+    #    生成的 GlanceKey.VALUE 是空串，App.startGlance() 直接 return，
+    #    统计模块从未启动（dex 里连 glance_live_ 这个串都没有），面板上自然
+    #    「没有在线状态、没有版本」。包能装能跑，只是永远不上报，所以没人发现。
+    #    现在改成硬失败：要出无统计的包必须显式写 --no-stats。
+    if not GLANCE_KEY and not args.no_stats:
+        raise SystemExit(
+            "没有 DONGYOU_GLANCE_KEY：本包不会有任何统计（面板看不到在线状态和版本）。\n"
+            "  要带统计：DONGYOU_GLANCE_KEY=glance_live_... 再跑一次（Windows 用 set 或 $env:）。\n"
+            "  确实想要无统计包：加 --no-stats。"
+        )
     check_env()
     check_signing()
     check_version_consistency()

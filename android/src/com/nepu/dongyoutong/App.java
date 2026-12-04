@@ -36,10 +36,12 @@ public class App extends Application {
             AppGlance.configure(this, GlanceKey.VALUE, GlanceKey.DEBUG);
         } catch (Throwable t) {
             // SDK 内部已经兜住大部分情况，这里只防 class 加载层面的意外。
-            // 只在调试包里说话：正式包静默，用户看不到也不该看到。
-            if (GlanceKey.DEBUG) {
-                android.util.Log.e("AppGlanceBoot", "configure failed", t);
-            }
+            // 🔴 2026-12-04 改：正式包也打日志（只进 logcat，界面上一个字都没有）。
+            //    原来只在调试包里打，理由是「用户看不到也不该看到」—— 但 0.4.0 那次
+            //    ArchTaskExecutor 缺失正是被这个 catch 吞掉的：包能开、功能全对，
+            //    只是永远不上报，从外面和「没人用」一模一样。真出了事，用户导一份
+            //    日志过来就有话可查，比什么都不留强。
+            android.util.Log.e("AppGlanceBoot", "configure failed", t);
         }
     }
 
