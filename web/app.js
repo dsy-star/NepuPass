@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 2;
+const APP_BETA_SEQ = 3;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -522,12 +522,13 @@ applyTheme(CFG.theme);
       `html[data-ui]` 或 `html[data-mat]` 开头，属性不在就一条都不匹配。 */
 const UI_STYLES = ['immersive', 'liquid'];
 const UI_LABELS = { '': '极简', immersive: '沉浸光感', liquid: '液态玻璃' };
-/** 设置页那三颗的名字与说明。写在数据里而不是 HTML 字符串里，
- *  是为了让「我的」那行灰字和设置页共用同一份名字（见 renderSettingsPage）。 */
+/** 弹层里的顺序与名字。只有名字 —— 用户 2026-12-04：「里面也不要有 ai 的
+ *  解释性文字」。三档的差别交给选项左边那张 54×40 的缩略图去说，
+ *  文字只负责让人叫得出名字（「我的」那行灰字也用这份名字）。 */
 const UI_CHOICES = [
-  ['', '极简', '白卡，不用玻璃'],
-  ['immersive', '沉浸光感', '整页淡底，卡片是乳玻璃'],
-  ['liquid', '液态玻璃', '几乎全透的厚玻璃'],
+  ['', '极简'],
+  ['immersive', '沉浸光感'],
+  ['liquid', '液态玻璃'],
 ];
 
 function uiStyleNow() {
@@ -4911,8 +4912,12 @@ function openPick(title, sub, groups, cur) {
     if (pickResolve) { const old = pickResolve; pickResolve = null; old(null); }
     pickResolve = resolve;
     let html = '<div class="sh-title">' + esc(title) + '</div>' +
-      (sub ? '<div class="sh-sub">' + esc(sub) + '</div>' : '<div class="pickgap"></div>') +
-      '<div class="picklist">';
+      (sub ? '<div class="sh-sub">' + esc(sub) + '</div>' : '<div class="pickgap"></div>');
+    // 带预览图的选项（颜色 / 界面风格）走卡片排版：一行一项的列表里塞
+    // 一张 54×40 的图，行高会被撑成「图 + 一条细线」，很难看；而且那两颗
+    // 本来就是「挑一张好看的样子」，不是「从一列名字里挑一个」。
+    const asCards = groups.some((g) => g && g.items && g.items.some((it) => it && it.art));
+    html += '<div class="picklist' + (asCards ? ' optcards' : '') + '">';
     groups.forEach((g) => {
       if (!g || !g.items || !g.items.length) return;
       if (g.title) html += '<div class="pickhead">' + esc(g.title) + '</div>';
@@ -4921,6 +4926,9 @@ function openPick(title, sub, groups, cur) {
         html += '<button class="pickopt' + (id === String(cur || '') ? ' on' : '') +
           (it.danger ? ' danger' : '') +
           '" data-id="' + esc(id) + '">' +
+          // it.art 只由本文件的常量拼出来（颜色 / 界面风格那两张预览图），
+          // 不是外部数据，所以原样插入，不转义。
+          (it.art || '') +
           '<span class="t">' + esc(it.name) + '</span>' +
           '<svg class="ck" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>' +
           '</button>';
@@ -7675,32 +7683,32 @@ function paintSetRows() {
   const ub = $('setUi');
   if (ub && !ub.dataset.bound) { ub.dataset.bound = '1'; ub.addEventListener('click', openUiSheet); }
 
-  const st = $('setTimesV');
-  if (st) st.textContent = timesLabel();
+  // 2026-12-04：课表显示那三行右边不再显示文字（用户要求只留箭头），
+  // 原来写 #setTimesV / #meHidden 的两段随之删掉 —— 留着只会算一份没人看的字符串。
   const b = $('setTimes');
   if (b && !b.dataset.bound) { b.dataset.bound = '1'; b.addEventListener('click', openTimesSheet); }
-
-  // 「课程调整」副标题只报「有变化」的那一半；什么都没改过就说「加课 / 隐藏」。
-  // 这段原来是 renderMe 里算的，跟着这一行一起搬过来。
-  const hud = $('meHidden');
-  if (hud) {
-    const hid = CFG.hidden || [];
-    const hidSlots = CFG.hideSlots || [];
-    const mineN = myCourses().length;
-    const parts = [];
-    if (mineN) parts.push('加了 ' + mineN + ' 节');
-    if (hid.length) parts.push('藏了 ' + hid.length + ' 门');
-    if (hidSlots.length) parts.push('藏了 ' + hidSlots.length + ' 节');
-    hud.textContent = parts.length ? parts.join(' · ') : '加课 / 隐藏';
-  }
 }
 
 /* 「颜色」那一行 → 底部弹层三选一。
- * 取消（点遮罩 / 返回键 / 取消）拿到 null，一个字符都不写。 */
+ * 取消（点遮罩 / 返回键 / 取消）拿到 null，一个字符都不写。
+ *
+ * 🔴 选项左边必须有一张预览图（54×40 的小方框里塞一条页头、一张卡、
+ *    一条底栏 —— 就是这个 App 的一屏结构）。用户 2026-12-04 的原话是
+ *    「里面的选项样式改了，现在只有文字了，改回之前那种选项 ui 样式」：
+ *    只写「浅色 / 深色 / 极简 / 液态玻璃」这几个词，选的人没法判断选完
+ *    会长什么样。弹层里也**不写解释性副标题**（同一句话里要的）。
+ * 预览的配色写死在 app.css 的 .opt-sw 那一组，不跟当前主题走 ——
+ *    三张图得同时可比，不能被「现在正好是深色」带跑。 */
+function optArt(kind, v) {
+  const cls = kind === 'theme' ? (' t-' + v) : (' u-' + (v || 'min'));
+  return '<span class="opt-sw' + cls + '">' +
+    '<i class="sw-bar"></i><i class="sw-card"></i><i class="sw-tab"></i></span>';
+}
+
 async function openThemeSheet() {
   const cur = THEME_MODES.includes(CFG.theme) ? CFG.theme : 'system';
-  const id = await openPick('颜色', '选了立刻生效，底栏和系统栏一起换。', [{
-    items: THEME_MODES.map((v) => ({ id: v, name: THEME_LABELS[v] })),
+  const id = await openPick('颜色', '', [{
+    items: THEME_MODES.map((v) => ({ id: v, name: THEME_LABELS[v], art: optArt('theme', v) })),
   }], cur);
   if (id === null) return;
   applyTheme(id);
@@ -7709,11 +7717,11 @@ async function openThemeSheet() {
 }
 
 /* 「界面风格」那一行 → 底部弹层三选一。
- * 名字后面带半句说明：只写「沉浸光感」猜不出是什么，只写说明又没有称呼。 */
+ * 名字后面不再跟说明：三档的差别已经画在左边那张缩略图上了。 */
 async function openUiSheet() {
   const cur = uiStyleNow();
-  const id = await openPick('界面风格', '只换玻璃的厚薄，不换颜色。', [{
-    items: UI_CHOICES.map(([v, name, desc]) => ({ id: v, name: name + ' · ' + desc })),
+  const id = await openPick('界面风格', '', [{
+    items: UI_CHOICES.map(([v, name]) => ({ id: v, name: name, art: optArt('ui', v) })),
   }], cur);
   if (id === null) return;
   CFG.uiStyle = UI_STYLES.indexOf(id) >= 0 ? id : '';
@@ -10615,15 +10623,8 @@ function autoRepaint() {
   // ⇒ 只剩颜色能表达开没开，所以 `.on` 这一句现在是**唯一**的反馈，
   // 不能再挂在 v 的判空后面（v 已经不存在了）。
   b.classList.toggle('on', on);
-  // 2026-12-03：这行从此挂在设置页（`.row` 里），靠一句话说清状态。
-  // 口径和原来标题行那颗按钮一样：两个开关只要开了一个就算「在跑」。
-  const v = $('meAutoV');
-  if (v) {
-    v.textContent = a.wtOn && a.cxOn ? '学习通 + 积分任务'
-      : a.wtOn ? '只做积分任务'
-      : a.cxOn ? '只查学习通'
-      : (a.kickOn ? '只在打开时补做' : '已关闭');
-  }
+  // 2026-12-04：这一行右边不再写状态字（用户要求只留箭头），
+  // 开没开、跑没跑看弹层里那几行 —— 那里本来就说得更细。
 }
 
 /* ---------------- 学习通收件箱（通知中心） ----------------
@@ -13436,7 +13437,7 @@ function renderPerm() {
   const bad = rows.filter((r) => r.state === 'bad').length;
   let h = '<div class="perm-sum ' + (bad ? 'has' : 'ok') + '">' +
     (bad ? '<b>' + bad + '</b> 项没开' : '该开的都开了') +
-    '<span>改动都在手机设置里，回来时会重新看</span></div>';
+    '</div>';
   h += rows.map((r) => '<div class="perm-row">' +
     '<span class="perm-k">' + esc(r.k) + '</span>' +
     '<span class="perm-s ' + r.state + '">' + esc(r.text) + '</span>' +
@@ -18657,8 +18658,17 @@ function openAutoSheet() {
       // 🔴 这句提示不能省：跳过去之后用户面对的是一个陌生页面，
       //    没有这句话他多半会退回来，然后以为「点了没用」。
       let tip = '';
-      try { tip = String(api0.openBattery() || ''); } catch (e) { tip = ''; }
-      if (tip) toast(tip, 4000);
+      let ok = true;
+      try { tip = String(api0.openBattery() || ''); } catch (e) { ok = false; }
+      // 🔴 2026-12-04 用户：「允许后台运行，点击没有反应没有跳转」。
+      //    原因在原生那一半（见 PowerJump.go 的注释：MATCH_DEFAULT_ONLY 把
+      //    厂商设置页全过滤成「不存在」）。但这边也有责任：原来是
+      //    `if (tip) toast(tip)` —— 原生回空串就**一声不吭**，
+      //    用户根本分不出「跳失败」和「按钮坏了」。
+      //    现在这一下点击一定要有回应：带回来的那句话原样说，
+      //    没带话就报个平安，抛异常就说清去哪儿手动找。
+      if (!ok) toast('打不开系统设置，请在手机设置里找「东油通 → 电池」', 4000);
+      else toast(tip || '已经打开那一页，按提示点开关', 4000);
     });
   }
 }

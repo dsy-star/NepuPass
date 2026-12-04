@@ -58,6 +58,23 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # R8 在 build-tools 35 上读不了 kotlin-stdlib 2.2 的 metadata（刷
+      # "malformed kotlin.Metadata ... maximum supported version is 2.1.0"，
+      # 还带 "Should never be called" 的内部异常），36.0.0 才干净。
+      # runner 自带的版本会随镜像变，这里钉一个，别让它悄悄退回去。
+      - name: 装 build-tools 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          [ -n "$SDK" ] || { echo "::error::没有 ANDROID_HOME/ANDROID_SDK_ROOT"; exit 1; }
+          if [ ! -f "$SDK/build-tools/36.0.0/aapt2.exe" ]; then
+            SDKM="$SDK/cmdline-tools/latest/bin/sdkmanager.bat"
+            [ -f "$SDKM" ] || { echo "::error::没有 $SDKM"; exit 1; }
+            "$SDKM" --install "build-tools;36.0.0" "platforms;android-36"
+          fi
+          ls -d "$SDK/build-tools/36.0.0" "$SDK/platforms/android-36"
+
       - name: 解开签名密钥
         shell: bash
         env:
@@ -77,6 +94,9 @@ jobs:
           DONGYOU_KEYSTORE: android/.local/release.keystore
           DONGYOU_KS_PASS: ${{ secrets.DONGYOU_KS_PASS }}
           DONGYOU_KEY_ALIAS: ${{ secrets.DONGYOU_KEY_ALIAS || 'dongyoutong' }}
+          # AppGlance 写键。仓库是 public 的，键只放 secret：写键泄露只能往
+          # 我们的面板灌假数据（它写不进别的 app），但没必要给。没配就出无统计包。
+          DONGYOU_GLANCE_KEY: ${{ secrets.DONGYOU_GLANCE_KEY }}
         run: python android/build_apk.py --clean
 
       # 清单和安装包落在哪个目录，由 app.js 里的 APP_CHANNEL 决定：

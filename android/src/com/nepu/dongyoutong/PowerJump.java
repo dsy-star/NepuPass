@@ -176,9 +176,11 @@ final class PowerJump {
         try {
             c.startActivity(new Intent(Settings.ACTION_SETTINGS)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "没找到省电那一页，请在设置里找「应用 → 东油通 → 电池」";
         } catch (Throwable ignored) {
         }
-        return "";
+        // 连设置首页都打不开：至少说清去哪儿找，别让这次点击变成「没反应」。
+        return "这个系统不让跳，请在手机设置里找「自启动」和「后台运行」";
     }
 
     private static Intent comp(String pkg, String cls) {
@@ -211,12 +213,23 @@ final class PowerJump {
         return go(c, it);
     }
 
-    /** 只有「这个页面真的存在」才跳 —— 否则部分 ROM 会先闪一下白屏再退回。 */
+    /** 只有「这个页面真的存在」才跳 —— 否则部分 ROM 会先闪一下白屏再退回。
+     *
+     *  🔴 2026-12-04 用户：「后台自动那里的『允许后台运行』点了没有反应、
+     *     也没有跳转」。根因就在这个查询上：原来写的是
+     *     `queryIntentActivities(it, MATCH_DEFAULT_ONLY)`，而 MATCH_DEFAULT_ONLY
+     *     会把**没有声明 CATEGORY_DEFAULT 的 activity 过滤掉**——
+     *     厂商那些设置页（HiddenAppsConfigActivity、StartupAppListActivity…）
+     *     恰恰不声明。于是每一档都判「这页不存在」，一路退到最后，
+     *     表现就是「点了什么都不发生」。
+     *     这些 intent 都写死了组件名（explicit），本来就不需要 DEFAULT 过滤：
+     *     flags 传 0，只问「这个组件在不在、能不能被我们看见」。
+     *     （`resolveActivity()` 不能替代：它内部同样带 MATCH_DEFAULT_ONLY。） */
     private static boolean go(Context c, Intent it) {
         try {
             it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             List<ResolveInfo> list = c.getPackageManager()
-                    .queryIntentActivities(it, PackageManager.MATCH_DEFAULT_ONLY);
+                    .queryIntentActivities(it, 0);
             if (list == null || list.isEmpty()) return false;
             c.startActivity(it);
             return true;

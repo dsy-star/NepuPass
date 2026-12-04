@@ -1312,7 +1312,6 @@
         </div>
         <div class="card bindcard">
           <h2>绑定教务处账号</h2>
-          <p class="sub">用教务系统的学号和密码，不是校园网那套。</p>
           <label class="field">
             <span>学号</span>
             <input id="inUser" type="text" inputmode="numeric" autocomplete="username" placeholder="例如 2023123456">
@@ -1337,36 +1336,37 @@
                数据在、密码没存，用户完全看不出区别。
                现在改成登录成功一律加密保存（Windows DPAPI / Android Keystore），
                凭据真的失效时才要求重新输入。 -->
-          <p class="sub small">学号密码加密存本机，下次自动同步。</p>
         </div>
       </div>
 
       <!-- 本机外观、课表显示、通知与支持入口按用途分组；账号与校园数据留在上方。 -->
 
+      <p class="sethead">外观</p>
       <div class="card setcard">
-        <h2>外观</h2>
-        <p class="sub">颜色与界面材质，选中立刻生效。</p>
         <button type="button" class="row tap" id="setTheme"><span class="k">颜色</span><span class="rowend"><span class="v muted" id="setThemeV">跟随系统</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
         <button type="button" class="row tap" id="setUi"><span class="k">界面风格</span><span class="rowend"><span class="v muted" id="setUiV">极简</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
       </div>
 
+      <p class="sethead">课表显示</p>
       <div class="card setcard">
-        <h2>课表显示</h2>
-        <p class="sub">节次时间、自己加的课、桌面上的卡片。</p>
-        <button type="button" class="row tap" id="setTimes"><span class="k">上课时间和提醒</span><span class="rowend"><span class="v muted" id="setTimesV">默认作息，可修改</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
-        <button type="button" class="row tap" id="btnHidden"><span class="k">课程调整</span><span class="rowend"><span class="v muted" id="meHidden">加课 / 隐藏</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
-        <button type="button" class="row tap" id="btnWidget"><span class="k">桌面小组件</span><span class="rowend"><span class="v muted">课表 + 积分任务</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <!-- 2026-12-04 用户：「课表显示栏内右侧显示那里也不要有文字了」——
+             这三行右边只留箭头。值本身（作息、改了几节、组件放了什么）
+             点进去就在弹层/页面第一行，没必要在这儿再报一遍。 -->
+        <button type="button" class="row tap" id="setTimes"><span class="k">上课时间和提醒</span><span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <button type="button" class="row tap" id="btnHidden"><span class="k">课程调整</span><span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <button type="button" class="row tap" id="btnWidget"><span class="k">桌面小组件</span><span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
       </div>
 
+      <p class="sethead">使用与通知</p>
       <div class="card setcard">
-        <h2>使用与通知</h2><p class="sub">后台检查、权限和版本更新。</p>
-        <button type="button" class="row tap" id="meAuto"><span class="k">后台自动</span><span class="rowend"><span class="v muted" id="meAutoV">已关闭</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
+        <!-- 2026-12-04 同上：「后台自动」右边也只留箭头，跑没跑看弹层里那几行。 -->
+        <button type="button" class="row tap" id="meAuto"><span class="k">后台自动</span><span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
         <button type="button" class="row tap" id="rowPerm" hidden><span class="k">权限</span><span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
         <button type="button" class="row tap upd-entry" id="meUpd"><span class="k">检查更新</span><span class="rowend"><span class="v muted" id="meUpdLast">v0.0.3</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
       </div>
 
+      <p class="sethead">帮助与关于</p>
       <div class="card setcard">
-        <h2>帮助与关于</h2>
         <button type="button" class="row tap" id="meHelp"><span class="k">使用说明</span><span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
         <button type="button" class="row tap" id="meFeedback" hidden><span class="k">问题反馈</span><span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
         <button type="button" class="row tap" id="rowAbout"><span class="k">关于本项目</span><span class="rowend"><span class="v muted"></span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></button>
@@ -1393,7 +1393,6 @@
     </header>
     <div class="scroll">
       <div class="card" id="permBody"><p class="tip">正在看…</p></div>
-      <p class="tip note" id="permFoot">这些开关都在手机设置里，本页只负责告诉你在哪儿、开没开。</p>
     </div>
   </section>
 
@@ -1595,7 +1594,6 @@
         </div>
       </div>
 
-      <p class="acc-note fine">平台服务问题请联系慧生活798客服。</p>
     </div>
   </section>
 

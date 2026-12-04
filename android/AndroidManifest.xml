@@ -119,7 +119,13 @@
         <package android:name="com.letv.android.letvsafe" />
         <package android:name="com.asus.mobilemanager" />
         <package android:name="com.evenwell.powersaving.g3" />
-        <!-- 兜底那条路（电池优化列表 / 应用信息页）走的是系统 Settings -->
+        <!-- 兜底那条路（电池优化列表 / 应用信息页）走的是系统 Settings。
+             2026-12-04 补上第一条：「请求忽略电池优化」那个一步到位的对话框
+             也要能看见，否则 PowerJump 第 2 档的白名单查不到它，
+             白白退到下一页去（用户看到的就是「跳得不对/没反应」）。 -->
+        <intent>
+            <action android:name="android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+        </intent>
         <intent>
             <action android:name="android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS" />
         </intent>

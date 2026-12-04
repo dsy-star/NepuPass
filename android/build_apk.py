@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -15,6 +16,9 @@ ROOT = HERE.parent
 WEB = ROOT / "web"
 BUILD = HERE / "build"
 DIST = HERE / "dist"
+# 手工摊平的第三方 jar（没有 Gradle，见 libs/README.md）。只在有文件时才算数，
+# 空目录 = 不带 AppGlance 构建，App.java 那边见 GlanceKey.VALUE 为空会跳过初始化。
+LIBS = HERE / "libs"
 def first_dir(candidates):
     paths = [Path(p) for p in candidates if p]
     return next((p for p in paths if p.is_dir()), paths[-1])
@@ -109,6 +113,11 @@ KEYSTORE = Path(os.environ.get("DONGYOU_KEYSTORE", str(HERE / ".local" / "dongyo
 # The default key is only for local development; custom keys require a password.
 KS_PASS = os.environ.get("DONGYOU_KS_PASS", "" if os.environ.get("DONGYOU_KEYSTORE") else "android")
 
+# AppGlance 的写键。仓库是 public 的，所以不写进源码：CI 从
+# secrets.DONGYOU_GLANCE_KEY 灌进来，本地跑的时候自己 export 一个。
+# 空着也能构建 —— 只是不上报（App.java 见空串会跳过 configure）。
+GLANCE_KEY = os.environ.get("DONGYOU_GLANCE_KEY", "").strip()
+
 
 def run(args):
     # Some Windows Android tools reject non-ASCII absolute paths.
@@ -129,6 +138,12 @@ def check_env():
     if missing:
         raise SystemExit("缺少 Android 构建工具：\n" + "\n".join(missing) +
                          "\n安装 JDK 17 与 Android build-tools/platform，或设置 DONGYOU_SDK。")
+    # R8 在 build-tools 35 上认不了 Kotlin 2.2 的 metadata（会刷一堆
+    # "malformed kotlin.Metadata ... maximum supported version is 2.1.0"，
+    # 并伴随 "Should never be called" 的 R8 内部异常）。36.0.0 干净。
+    if version_key(BT) < (36,):
+        raise SystemExit("build-tools %s 太旧：R8 读不了 kotlin-stdlib 2.2 的 metadata，"
+                         "请装 build-tools 36.0.0 或更新。" % BT.name)
 
 
 
@@ -196,14 +211,48 @@ def compile_res(debug=False):
     return base, gen
 
 
+def lib_jars():
+    """android/libs 下的 jar，排序固定（R8 输入顺序影响产出，要可复现）。"""
+    return sorted(LIBS.glob("*.jar")) if LIBS.is_dir() else []
+
+
+def write_glance_key(gen, debug=False):
+    """把写键生成成一个 Java 常量类，而不是写死在源码里。
+
+    仓库是 public 的：写键虽然只能写不能反读，但公开之后谁都能拿它往我们的
+    面板里灌假数据。所以放进 build/gen（javac 会一起编译），CI 用 secret 灌。
+    为空时生成空串，App.java 见到空串就不初始化 —— 没配就静默不上报。
+
+    DEBUG 同理在这里定：debug 包（build_apk.py --debug）要显式传 debug=true
+    才会真的发数据 —— SDK 默认只发 PRODUCTION/BETA 环境，debuggable 的包
+    属于 debug 环境，不传就一条都不发（面板截图第 3 步「等第一个事件」会一直等）。
+    """
+    pkg = gen / "com" / "nepu" / "dongyoutong"
+    pkg.mkdir(parents=True, exist_ok=True)
+    (pkg / "GlanceKey.java").write_text(
+        "package com.nepu.dongyoutong;\n"
+        "\n"
+        "/** 构建时生成，别手改。VALUE 为空 = 这次构建不上报。 */\n"
+        "final class GlanceKey {\n"
+        "    static final String VALUE = %s;\n"
+        "    static final boolean DEBUG = %s;\n"
+        "    private GlanceKey() {}\n"
+        "}\n" % (json.dumps(GLANCE_KEY), "true" if debug else "false"),
+        encoding="utf-8")
+
+
 def compile_java(gen):
     classes = BUILD / "classes"
     if classes.exists():
         shutil.rmtree(classes)
     classes.mkdir(parents=True)
     srcs = sorted((HERE / "src").rglob("*.java")) + sorted(gen.rglob("*.java"))
+    # 依赖 jar 挂进 classpath。AppGlance 自己是 Java 17 字节码（major 61），
+    # 但 --release 8 的 javac 读 v61 的 classpath 是允许的（已实测），
+    # 所以这里不用放宽 --release。
+    cp = os.pathsep.join([str(ANDROID_JAR)] + [str(j) for j in lib_jars()])
     run([JAVAC, "--release", "8", "-nowarn", "-encoding", "utf-8",
-         "-classpath", ANDROID_JAR, "-d", classes] + srcs)
+         "-classpath", cp, "-d", classes] + srcs)
     return classes
 
 
@@ -215,12 +264,26 @@ def add_dex(apk, classes):
     class_files = sorted(classes.rglob("*.class"))
     if not class_files:
         raise SystemExit("javac 没产出任何 class")
-    run([JAVA, "-cp", BT / "lib" / "d8.jar", "com.android.tools.r8.D8",
-         "--release", "--min-api", str(MIN_SDK), "--lib", ANDROID_JAR,
-         "--output", out] + class_files)
+    jars = lib_jars()
+    if jars:
+        # 有第三方依赖 → 走 R8（收缩 + 内联）。不收缩直接 D8 会是 3.3 MB dex，
+        # R8 之后约 269 KB；方法数 1,981，离 65,536 还很远，仍然单 dex。
+        # R8 的 --output 只认 jar/class 文件，不认目录，所以先打包。
+        app_jar = BUILD / "app.jar"
+        with zipfile.ZipFile(app_jar, "w", zipfile.ZIP_DEFLATED) as zf:
+            for f in class_files:
+                zf.write(f, f.relative_to(classes).as_posix())
+        run([JAVA, "-cp", BT / "lib" / "d8.jar", "com.android.tools.r8.R8",
+             "--release", "--min-api", str(MIN_SDK), "--lib", ANDROID_JAR,
+             "--pg-conf", HERE / "proguard-rules.pro",
+             "--output", out, app_jar] + jars)
+    else:
+        run([JAVA, "-cp", BT / "lib" / "d8.jar", "com.android.tools.r8.D8",
+             "--release", "--min-api", str(MIN_SDK), "--lib", ANDROID_JAR,
+             "--output", out] + class_files)
     dex = out / "classes.dex"
     if not dex.is_file():
-        raise SystemExit("d8 没产出 classes.dex")
+        raise SystemExit("%s 没产出 classes.dex" % ("R8" if jars else "d8"))
     with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED) as zf:
         zf.write(dex, "classes.dex")
 
@@ -282,6 +345,7 @@ def main():
     BUILD.mkdir(parents=True, exist_ok=True)
     stage_assets()
     base, gen = compile_res(args.debug)
+    write_glance_key(gen, args.debug)
     try:
         classes = compile_java(gen)
         add_dex(base, classes)

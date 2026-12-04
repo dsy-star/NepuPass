@@ -1165,6 +1165,44 @@ public class NativeBridge {
         return o.toString();
     }
 
+    /** 把 PowerJump 排到 UI 线程跑，等它跑完把「到了那儿该点什么」带回来。
+     *
+     *  🔴 为什么要绕这一下（2026-12-04）：JS 桥跑在自己的线程上，从那儿
+     *     `startActivity` 在部分 ROM 上会被丢掉 —— 不抛异常、也不跳，
+     *     用户看到的就是「点了没有反应」。AutoBridge.openBattery 早就这么做了，
+     *     权限页这一颗漏了。跳一页设置是毫秒级的事，等 1500ms 够用。 */
+    private String openOnUi(final Context c) {
+        final String[] out = {""};
+        final java.util.concurrent.CountDownLatch done =
+            new java.util.concurrent.CountDownLatch(1);
+        Runnable r = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    out[0] = PowerJump.open(c);
+                } catch (Throwable t) {
+                    out[0] = "";
+                } finally {
+                    done.countDown();
+                }
+            }
+        };
+        try {
+            if (c instanceof android.app.Activity) {
+                ((android.app.Activity) c).runOnUiThread(r);
+            } else {
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(r);
+            }
+        } catch (Throwable t) {
+            r.run();
+        }
+        try {
+            done.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+        }
+        return out[0] == null ? "" : out[0];
+    }
+
     /**
      * 把用户送到能改这一项的那一页。`what` = notify / alarm / battery / auto。
      *
@@ -1181,7 +1219,12 @@ public class NativeBridge {
         try {
             if ("battery".equals(w) || "auto".equals(w)) {
                 // 厂商那一页（按品牌挑），失败才退回应用信息页 —— 逻辑都在 PowerJump。
-                return PowerJump.open(c);
+                //
+                // 🔴 2026-12-04：这一跳必须排到 UI 线程再发（和 AutoBridge.openBattery
+                //    一样）。JS 桥跑在自己的线程上，直接从那儿 startActivity，
+                //    部分 ROM 会把这次启动丢掉 —— 表现是「点了没有反应、也没有跳转」，
+                //    连异常都不抛。因此等这一轮跑完再返回，带上 Java 那句提示。
+                return openOnUi(c);
             }
             if ("notify".equals(w)) {
                 if (Build.VERSION.SDK_INT >= 26) {

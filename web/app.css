@@ -2555,6 +2555,69 @@ body::after {
    和确认框里那颗红按钮同一个红 —— 同一类操作，同一个颜色。 */
 .pickopt.danger { color: var(--danger); }
 
+/* ---- 带预览图的选项（「颜色」「界面风格」两个弹层） ----
+   54×40 的小方框里塞一条页头、一张卡、一条底栏 —— 就是这个 App 的一屏结构。
+   用户 2026-12-04：「里面的选项样式改了，现在只有文字了，改回之前那种选项
+   ui 样式」—— 只有名字的话，三档材质在文字上没有任何区别。
+   🔴 六张图的底色一律写死，**不跟当前主题走**：它们得同时可比，
+      不能被「现在正好是深色」带成一片黑。 */
+.picklist.optcards { gap: 8px; }
+.picklist.optcards .pickopt {
+  padding: 8px 10px; border-bottom: 0;
+  border-radius: var(--r-ctl);
+  background: var(--row-bg);
+}
+.picklist.optcards .pickopt:active { background: var(--line); }
+.picklist.optcards .pickopt.on {
+  color: var(--text); font-weight: 500;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.pickopt .opt-sw {
+  flex: 0 0 auto; width: 54px; height: 40px;
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 4px; border-radius: 7px;
+  background: var(--uis-bg, linear-gradient(180deg, #fbfbfb, #f2f2f2));
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .09);
+  overflow: hidden;
+}
+.pickopt .opt-sw i { display: block; flex: 0 0 auto; border-radius: 3px; }
+.pickopt .sw-bar { height: 6px; }
+.pickopt .sw-card { height: 8px; }
+.pickopt .sw-tab { height: 5px; margin-top: auto; }
+/* 颜色：底色就是那个模式真正铺的底。跟随系统竖着一刀分成浅/深，
+   杠一律用中灰 —— 半透明白在浅半边会消失，纯黑在深半边会消失。 */
+.pickopt .opt-sw.t-system { --uis-bg: linear-gradient(90deg, #f7f7f7 0 50%, #15161a 50% 100%); }
+.pickopt .opt-sw.t-light { --uis-bg: linear-gradient(180deg, #ffffff, #efefef); }
+.pickopt .opt-sw.t-dark { --uis-bg: linear-gradient(180deg, #1a1b20, #131418); }
+.pickopt .opt-sw.t-system i {
+  background: rgba(139, 145, 153, .92);
+  box-shadow: 0 0 0 .5px rgba(0, 0, 0, .18);
+}
+.pickopt .opt-sw.t-light i { background: #fff; box-shadow: 0 0 0 .5px rgba(0, 0, 0, .10); }
+.pickopt .opt-sw.t-dark i { background: #262b33; box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .13); }
+/* 风格三档：量的是厚度不是色相 —— 极简=灰底上三块不透明白杠；沉浸=淡蓝底上
+   乳白杠（不是纯白，白里带一点底色的蓝）；液态=饱和蓝底上只有 .42 的白，
+   靠一圈白描边立起来。三者必须一眼看出「透不透」，不能只是底色深浅不同。 */
+.pickopt .opt-sw.u-min { --uis-bg: linear-gradient(180deg, #e6e6e6, #dcdcdc); }
+.pickopt .opt-sw.u-min i { background: #fff; box-shadow: 0 0 0 .5px rgba(0, 0, 0, .10); }
+.pickopt .opt-sw.u-immersive { --uis-bg: linear-gradient(180deg, #dbe7f8 0%, #cadbee 100%); }
+.pickopt .opt-sw.u-immersive i {
+  background: rgba(255, 255, 255, .88);
+  box-shadow: inset 0 .5px 0 #fff, 0 0 0 .5px rgba(16, 24, 40, .08),
+              0 1px 2px rgba(16, 40, 90, .14);
+}
+.pickopt .opt-sw.u-liquid {
+  --uis-bg: radial-gradient(120% 90% at 82% -10%, #cfe2ff 0%, transparent 60%),
+            linear-gradient(150deg, #b9d2f4 0%, #a4c0e8 52%, #bfd6f6 100%);
+}
+.pickopt .opt-sw.u-liquid i {
+  background: rgba(255, 255, 255, .42);
+  box-shadow: inset 0 .5px 0 rgba(255, 255, 255, .98),
+              0 0 0 .5px rgba(255, 255, 255, .95),
+              0 1px 3px rgba(16, 40, 90, .18);
+}
+
 /* 隐藏课程 */
 .sh-hide {
   margin-top: 14px; width: 100%; padding: 10px 0; border-radius: var(--r-ctl);
@@ -6289,10 +6352,21 @@ html[data-theme="dark"]:not([data-ui]) #app.pg-run .tabbar {
   background: var(--bg-bar, #0d0e13);
 }
 
-/* 「我的」页内的设置分组卡：行项共用一条左边线，不做卡片套卡片。 */
-.setcard { padding: 14px 16px 8px; }
-.setcard > h2 { margin: 0 0 6px; }
-.setcard > .sub { margin: 0 0 8px; }
+/* 「我的」页内的设置分组卡：标题在卡**外面**，卡里只有行，不做卡片套卡片。
+   参考 iOS 设置的分组：组名是一行 13px 的灰字，和卡里的行文字左对齐，
+   卡本身只装行、不装标题 —— 标题若是卡内的大字，一屏里会出现四次「大字」，
+   和页头「我的」抢层级，读起来像四张并列的封面。 */
+.sethead {
+  margin: 20px 0 7px;
+  padding: 0 16px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--sub);
+  letter-spacing: .2px;
+}
+/* 上下留 4px：行自己的 padding 10px 撑出 14px 的呼吸，和左右 16px 对齐。 */
+.setcard { padding: 4px 16px; }
 
 .setcard > .row,
 .setcard > .row:first-child,

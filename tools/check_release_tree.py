@@ -73,6 +73,19 @@ def refs_of_index() -> list[str]:
     return sorted(set(out))
 
 
+def jars_of_libs() -> list[str]:
+    """android/libs 下摊平的第三方 jar（没有 Gradle，见 android/libs/README.md）。
+
+    目录不存在或为空都算正常：那就是「这次不带统计」的构建。
+    但**本地有、远端没有**是个很安静的事故 —— CI 照常出包，只是少了一整块
+    依赖，`build_apk.py` 会退回纯 D8 分支，打出来的包看着一切正常，只是不上报。
+    """
+    d = ROOT / "android" / "libs"
+    if not d.is_dir():
+        return []
+    return sorted(f"android/libs/{p.name}" for p in d.glob("*.jar"))
+
+
 def main() -> int:
     missing: list[str] = []
     untracked: list[str] = []
@@ -86,6 +99,14 @@ def main() -> int:
             problems += 1
         else:
             print(f"   [ok]   {rel}")
+
+    jars = jars_of_libs()
+    if jars:
+        if not (ROOT / "android/proguard-rules.pro").is_file():
+            print("   [缺失] android/proguard-rules.pro（有 libs 就必须有）")
+            missing.append("android/proguard-rules.pro")
+            problems += 1
+        print(f"   [ok]   android/libs/{len(jars)} 个 jar")
 
     print("\n② web/index.html 引用的本地文件")
     for ref in refs_of_index():
@@ -102,6 +123,9 @@ def main() -> int:
         print("   [跳过] 这里不是 git 仓库，或者没装 git")
     else:
         watch = [p for p in REQUIRED + [f"web/{r}" for r in refs_of_index()] if (ROOT / p).is_file()]
+        watch += jars
+        if jars:
+            watch.append("android/proguard-rules.pro")
         for rel in watch:
             if rel.replace("\\", "/") not in tracked:
                 print(f"   [未入库] {rel}")
