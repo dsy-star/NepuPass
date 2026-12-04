@@ -99,8 +99,8 @@ const DAY_CN = ['一', '二', '三', '四', '五', '六', '日'];
    这种没法解释的事。现在 build_apk.py 从这里读，更新清单里的
    version/code 也由 tools/make_update_json.py 从这里读。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '0.4.0';
-const APP_CODE = 4000;
+const APP_VERSION = '0.4.1';
+const APP_CODE = 4010;
 
 /* 功能说明书的地址（2026-11-15）。
  *
@@ -2314,6 +2314,32 @@ function switchTab(name) {
   if (GLASS_ON) pgGlassSync($('page-' + name));
   // 底栏镜片跟着 active 归位（点 tab、返回键、通知跳转都从这里过）。
   if (typeof window.__hytSyncPill === 'function') window.__hytSyncPill();
+  // 🔴 换完页把横向位置按回去（2026-12-04）。
+  //    病根在 app.css 的 `#app { overflow-x: clip }` 那一段：`.pagehead::before`
+  //    那三团光左右各溢 24px，`#app` 的 scrollWidth 永远比 clientWidth 多 24，
+  //    于是任何一次 `scrollIntoView()` 都能把它横着滚一下，而没人归零 ——
+  //    上一页留在原地，下一页整幅左移 24px、右边被切，看着就是「拉伸」。
+  //    clip 已经在根上堵死了这条路；这里再按一次，是给**老 WebView**
+  //    （Chrome < 90，不认识 clip，退回 hidden）留的兜底 —— hidden 挡手指，
+  //    挡不住程序里的 scrollLeft。两次属性读，比多一次错位便宜。
+  pgZeroScroll();
+}
+
+/** 把所有「本来不该横向滚动」的容器的 scrollLeft 按回 0。
+ *
+ *  只碰横向：竖向是正常滚动，归零了用户就找不着刚才看到的地方了。
+ *  三个层级都要按 —— #app（整幅）、每一页 .page（换页动画会临时 translate）、
+ *  以及页里的 .scroll（`overflow-x: hidden`，同样拦不住 scrollLeft）。 */
+function pgZeroScroll() {
+  const app = $('app');
+  if (app && app.scrollLeft) app.scrollLeft = 0;
+  const pages = document.querySelectorAll('.page');
+  for (let i = 0; i < pages.length; i++) {
+    const pg = pages[i];
+    if (pg.scrollLeft) pg.scrollLeft = 0;
+    const sc = pg.querySelector('.scroll');
+    if (sc && sc.scrollLeft) sc.scrollLeft = 0;
+  }
 }
 
 /* ==================================================================
@@ -12125,6 +12151,8 @@ function nepuReveal(withForm) {
   if (card && card.scrollIntoView) {
     try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) { card.scrollIntoView(); }
   }
+  // 见 wtOpenLogin 里那段：这一滚会顺手带走 #app 的横向位置（2026-12-04）
+  pgZeroScroll();
 }
 
 /** 收起登录表，但留着卡（登录成功后就该看「同步学期 + 同步」）。 */
@@ -17694,6 +17722,13 @@ function wtOpenLogin(kind) {
     : '积分是另一个账号，也得单独登一次。';
   // 表单在页面上方，滚上去让人看见它出来了
   if (box && box.scrollIntoView) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  // 🔴 这一滚还会顺手动 `#app` 的横向位置（2026-12-04）。
+  //    `.pagehead::before` 那三团光左右各溢 24px，`#app` 的 scrollWidth 就是
+  //    417 / 393；`scrollIntoView()` 会把整幅往左带 24px，之后没人归零 ——
+  //    账号管理整页左移、右边被切，用户看到的是「页面拉伸」。
+  //    根上已经用 `#app { overflow-x: clip }` 堵了（见 app.css），这里再按一次，
+  //    是给不认识 clip 的老 WebView（Chrome < 90）留的兜底。
+  pgZeroScroll();
   wtNewCaptcha();
 }
 
@@ -17765,6 +17800,8 @@ function qzOpenLogin() {
   if (box.scrollIntoView) {
     try { box.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) {}
   }
+  // 见 wtOpenLogin 里那段：这一滚会顺手带走 #app 的横向位置（2026-12-04）
+  pgZeroScroll();
   if ($('qzSms')) $('qzSms').focus();
 }
 
@@ -20323,6 +20360,8 @@ function washOpenLogin() {
   if (box.scrollIntoView) {
     try { box.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) {}
   }
+  // 见 wtOpenLogin 里那段：这一滚会顺手带走 #app 的横向位置（2026-12-04）
+  pgZeroScroll();
   if ($('washSms')) $('washSms').focus();
 }
 

@@ -324,6 +324,17 @@ body::after {
   /* 1 = 压在噪点层（body::after 的 0）上面。不写这条的话，颗粒会盖在
      `#app` 内部的定位元素上，弹层和底栏都会带一层麻点。 */
   position: relative; z-index: 1; overflow: hidden;
+  /* 🔴 横向必须是 clip，不能只是 hidden（2026-12-04）。
+     `overflow: hidden` 挡得住手指，**挡不住代码**：只要内部有内容比
+     `#app` 宽，它就仍然是一个「可以横向滚动的盒子」，`scrollLeft` 能被
+     程序改掉。而 `.pagehead::before` 那三团光左右各故意溢 24px（见下面
+     那条注释），`#app` 的 scrollWidth 就永远是 417 / clientWidth 393。
+     于是「从功能页点『去登录』」那条路上，`wtOpenLogin()` 里的
+     `scrollIntoView()` 顺手把它横着滚了 24px，之后没人归零 ——
+     账号管理整页永久左移 24px、右边被切掉，用户看到的就是「页面拉伸」。
+     clip = 根本不建滚动容器，代码也滚不动，这一整类问题从根上没有了。
+     （竖向保持 hidden：这一层本来就不该滚，滚动都发生在 `.scroll` 里。） */
+  overflow-x: clip;
 }
 
 .page {
