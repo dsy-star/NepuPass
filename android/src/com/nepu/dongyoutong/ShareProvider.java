@@ -28,6 +28,8 @@ public class ShareProvider extends ContentProvider {
 
     public static final String AUTHORITY = "com.nepu.dongyoutong.share";
     private static final String MIME = "text/calendar";
+    /** 成绩单（2026-12-05）。教务直接吐 PDF，和 .ics 走同一个出口。 */
+    private static final String MIME_PDF = "application/pdf";
 
     /** 导出文件放哪。写入方（NativeBridge）和读取方必须走同一个方法。 */
     public static File dir(Context c) {
@@ -58,7 +60,9 @@ public class ShareProvider extends ContentProvider {
         if (uri == null) return null;
         String n = uri.getLastPathSegment();
         if (n == null || !n.matches("[\\w.\\-\\u4e00-\\u9fa5]{1,80}")) return null;
-        if (!n.endsWith(".ics") || n.contains("..")) return null;
+        // .ics = 导出的课表；.pdf = 教务生成的成绩单（2026-12-05）。
+        if (!(n.endsWith(".ics") || n.endsWith(".pdf"))) return null;
+        if (n.contains("..")) return null;
         Context c = getContext();
         if (c == null) return null;
         return new File(dir(c), n);
@@ -97,7 +101,8 @@ public class ShareProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return MIME;
+        String n = uri == null ? "" : String.valueOf(uri.getLastPathSegment());
+        return n.endsWith(".pdf") ? MIME_PDF : MIME;
     }
 
     @Override

@@ -99,8 +99,8 @@ const DAY_CN = ['一', '二', '三', '四', '五', '六', '日'];
    这种没法解释的事。现在 build_apk.py 从这里读，更新清单里的
    version/code 也由 tools/make_update_json.py 从这里读。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '0.4.2';
-const APP_CODE = 4020;
+const APP_VERSION = '0.5.0';
+const APP_CODE = 5000;
 
 /* 功能说明书的地址（2026-11-15）。
  *
@@ -140,7 +140,7 @@ const APP_CODE = 4020;
  *    'beta' 的包不许当正式清单发（code 撞号），'stable' 的包不许进测试清单
  *    （同一版号下分不清谁是谁）。
  * 🔴 这个文件在公开仓库里，改完直接提交 —— 它不是密钥，别学 BETA_KEY 那套。 */
-const APP_CHANNEL = 'stable';
+const APP_CHANNEL = 'beta';
 
 /* 测试版序号（2026-11-07 起）：同一版号下的 v1 / v2 / v3…，正式版永远是 0。
  *
@@ -149,7 +149,7 @@ const APP_CHANNEL = 'stable';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 0;
+const APP_BETA_SEQ = 1;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -203,6 +203,23 @@ const APP_VER_CODE = APP_CODE_BETA;
    同一个版号下会打好几个测试版，不带序号的话，手上这个包、录屏里说的那个包、
    用户报问题时报的那个包，三边对不上。 */
 const MYVER = APP_VERSION + (APP_IS_BETA && APP_BETA_SEQ > 0 ? ' v' + APP_BETA_SEQ : '');
+
+/* 更新协议号 —— 强制更新那一档的判据（见下面 updMustUpdate）。
+ *
+ *  🔴 平时**不要动这个数**。清单一律写这个值，两边相等 = 谁都不会被拦。
+ *     只有「旧版真的不能再用了」的时候才把它 +1 再发版：
+ *       · 新构建里 APP_API = 2，清单也是 2 → 新版不会被拦；
+ *       · 手上 APP_API 还是 1 的旧包读到清单的 `api: 2` → 被拦下来。
+ *     ⇒ 它同时是「本次构建能接受的最低要求」和「我要停用哪些旧版」，
+ *       一个数字，不需要发布者去算号段，也就不会算错。
+ *
+ *  为什么不用「最低版本号」而用协议号：版本号有正式版/测试版两套号段
+ *  （2031 是 0.2.2 的测试版，2040 才是 0.2.2 正式版），拿版本号当门槛
+ *  会把同功能的测试版一起拦掉；协议号跟号段无关，不会误伤。
+ *
+ *  这个字段是**可选**的：清单里没有 `api` 就当没要求，一个旧版都不会被拦。
+ *  默认不阻止旧版，只在真出事时手动抬一次。 */
+const APP_API = 1;
 
 
 /* 两套运行环境共用这一份界面：
@@ -5428,6 +5445,8 @@ document.addEventListener('visibilitychange', () => {
    进出都走 switchTab —— 不要自己改 hidden，否则 CUR_PAGE、底部高亮、
    系统返回键三处会互相打架。 */
 $('wkRooms').addEventListener('click', () => switchTab('rooms'));
+// 教学校历：不占一个底部 tab，从课表顶栏弹出来（2026-12-05）。
+$('wkCal').addEventListener('click', () => openXlxxSheet());
 $('calBack').addEventListener('click', () => switchTab('schedule'));
 // 后台自动（0.50.0 v9）：入口从学习页搬来「我的」标题行右边。
 // 它管着学习通和积分任务两件事，本来就该是「这台手机的设置」，不是某个页面的按钮。
@@ -7229,6 +7248,19 @@ const ROOM = {
   tok: 0,            // 轮次号：条件变了，旧响应直接丢
   autoTried: false,  // 本次打开 App 只自动查一次
   _sig: '',          // 筛选项的结构签名，没变就不重建 DOM
+  tab: 'free',       // 'free' = 空教室，'qxkb' = 全校课表
+};
+
+/** 全校课表的状态。
+ *  `rows === null` = 还没查过（跟「查了但是 0 条」必须分开：
+ *  前者该提示「给个条件再查」，后者该说「没有匹配的课」）。 */
+const QX = {
+  kw: '',            // 教师姓名（教务只认这个名字，不认工号）
+  bld: '', bldName: '',
+  week: '', day: '',
+  rows: null, total: 0,
+  loading: false, err: '',
+  tok: 0,            // 轮次号：条件变了旧响应直接丢
 };
 
 /** 默认查「接下来那一大节」。
@@ -7361,7 +7393,6 @@ function roomFilterSummary() {
   if (campus) parts.push(campus);
   if (bld) parts.push(bld);
   if (typ) parts.push(typ);
-  if (ROOM.seats) parts.push('≥' + ROOM.seats + ' 座');
   if (ROOM.name) parts.push('「' + ROOM.name + '」');
   return parts.length ? parts.join(' · ') : '不限';
 }
@@ -7408,9 +7439,6 @@ function renderRoomFilter() {
     row('rmCampus', '校区') +
     row('rmBuilding', '教学楼') +
     row('rmType', '教室类型') +
-    '<label class="rmfield"><span>至少能坐（人）</span>' +
-    '<input id="rmSeats" type="number" inputmode="numeric" ' +
-    'placeholder="不限" value="' + esc(ROOM.seats) + '"></label>' +
     // 一次能查出七百多间，靠滚动找某间教室不现实 —— 给个按名字找的口子。
     '<label class="rmfield rm-wide"><span>教室名（可只写一部分，如 01B）</span>' +
     '<input id="rmName" type="text" placeholder="不限" value="' + esc(ROOM.name) + '"></label>';
@@ -7440,14 +7468,16 @@ function renderRoomFilter() {
     roomChanged();
   });
 
-  $('rmSeats').addEventListener('change', () => {
-    // 只留数字：服务端认的是纯数字，输个「50人」过去它会当没填。
-    ROOM.seats = String($('rmSeats').value || '').replace(/\D/g, '');
-    roomChanged();
-  });
-  $('rmName').addEventListener('change', () => {
-    ROOM.name = String($('rmName').value || '').trim();
-    roomChanged();
+  // 教室名是**本地筛**：结果已经在手里，再打一次学校服务器只是多等一秒。
+  // 输入时防抖，别每敲一个字就重画整张表。
+  let nameTimer = 0;
+  $('rmName').addEventListener('input', () => {
+    const v = String($('rmName').value || '').trim();
+    clearTimeout(nameTimer);
+    nameTimer = setTimeout(() => {
+      ROOM.name = v;
+      renderRoomResult();
+    }, 120);
   });
 
   syncRoomFilterValues();
@@ -7469,8 +7499,6 @@ function syncRoomFilterValues() {
   put('rmCampus', name(o.campuses, ROOM.campusId));
   put('rmBuilding', name(o.buildings, ROOM.buildingId));
   put('rmType', name(o.types, ROOM.typeId));
-  const s = $('rmSeats');
-  if (s && s.value !== ROOM.seats) s.value = ROOM.seats;
   const n = $('rmName');
   if (n && n.value !== ROOM.name) n.value = ROOM.name;
 }
@@ -7519,19 +7547,7 @@ function renderRoomResult() {
   $('rmFirst').hidden = !!(r || ROOM.err || ROOM.loading);
   if (!r) return;
 
-  // 学校是按容量**升序**返回的：一屏下来全是 6 座的小实验室/储藏室，
-  // 而人问「哪儿能自习」要的是大教室。所以按容量从大到小排。
-  // 相同容量保持学校原来的顺序（sort 是稳定的）。
-  // ⚠️ 两条必须挡住的坑（2026-10-19 用真数据看到的）：
-  //   1. 「公用资源」那一类根本不是教室（办公室、国际教学办、
-  //      「请联系任课老师」「无卷开放考试」这类占位条目），
-  //      容量写 900~9999。按容量排会把它们全顶到第一屏。→ 一律排最后。
-  //   2. 9999 是「不限额」的占位值，当容量参与排序没有意义 → 按 0 算。
-  const isPublic = (x) => (x.type || '') === '公用资源';
-  const capOf = (x) => (x.capacity && x.capacity < 2000 ? x.capacity : 0);
-  const rooms = (r.rooms || []).slice().sort((a, b) =>
-    (isPublic(a) - isPublic(b)) || (capOf(b) - capOf(a)));
-  const notice = r.notice || [];
+  const rooms = roomVisibleList(r);
   const d = parseYmd(r.dateBegin || ROOM.date);
   const w = '周' + DAY_CN[(d.getDay() + 6) % 7];
   const pTxt = r.periodBegin === r.periodEnd
@@ -7539,53 +7555,244 @@ function renderRoomResult() {
     : '第 ' + r.periodBegin + '-' + r.periodEnd + ' 节';
   const head = mdDot(d) + ' ' + w + ' · ' + pTxt;
 
-  $('rmSum').innerHTML = rooms.length
-    ? esc(head) + ' · 空闲 <b>' + rooms.length + '</b> 间'
-    : esc(head) + ' · <b>没有</b>空闲教室';
+  $('rmSum').innerHTML = r.empty
+    ? esc(head) + ' · 教务这一天没排课'
+    : esc(head) + ' · <b>' + rooms.length + '</b> 间没排课';
 
-  // 「停课」这种行：学校塞在结果表里的状态，不是教室。
-  // 单独说一句，别让它变成一间叫「停课」的教室，也别悄悄吞掉。
-  // 「这一节可能不排课」只在真的一间都没有时才说 —— 明明有 199 间还这么讲就是瞎猜。
   const nb = $('rmNotice');
-  nb.hidden = !notice.length;
-  if (notice.length) {
-    nb.textContent = '学校在结果里标了「' + notice.join('、') +
-      '」，那不是教室，已经跳过。' + (rooms.length ? '' : '这一节可能本来就不排课。');
-  }
+  nb.hidden = !r.empty;
+  if (r.empty) nb.textContent = '可能是假期、非教学周，或者那天本来就没有课。换个日期看看。';
 
   $('rmList').innerHTML = rooms.map((x) => {
-    const meta = [x.building, x.type, x.campus].filter(Boolean).join(' · ');
-    // 三种容量要分开说：有数、学校没给（0）、学校写的是「不限」（9999）。
-    // 把 9999 原样画出来，屏幕上就是一排「9999 座」，看着像算错了。
-    const cap = x.capacity >= 2000
-      ? '<span>容量不限</span>'
-      : (x.capacity ? '<b>' + x.capacity + '</b><span>座</span>' : '<span>容量未知</span>');
+    const meta = [x.building, x.type].filter(Boolean).join(' · ');
     return '<div class="rmitem"><div class="rm-main">' +
       '<div class="rm-name">' + esc(x.name) + '</div>' +
       (meta ? '<div class="rm-meta">' + esc(meta) + '</div>' : '') +
-      '</div><div class="rm-cap">' + cap + '</div></div>';
+      '</div></div>';
   }).join('');
 
-  // 截断要说清楚：不然「全校就这 200 间」会被当成事实。
+  // 截断要说清楚：不然「全校就这几间」会被当成事实。
   const tr = $('rmTrunc');
   tr.hidden = !r.truncated;
   if (r.truncated) {
-    tr.textContent = '还有教室没列出来，加个筛选能缩小范围。';
+    tr.textContent = '这一周的排课超过单次上限，空教室可能少算了；加个教学楼筛选能缩小范围。';
   }
 }
 
+/** 这一节空着的教室，按名字排。
+ *  学校给的是「上完课的地点名字」，没有容量也没有类别 —— 教学楼/类别是
+ *  筛选条件本身带过来的（筛了「第一教学楼」，剩下的就都在第一教学楼里）。 */
+function roomVisibleList(r) {
+  const kw = String(ROOM.name || '').trim().toLowerCase();
+  let list = (r.free || []).map((name) => ({
+    name: String(name),
+    building: r.buildingName || '',
+    type: r.typeName || '',
+  }));
+  if (kw) list = list.filter((x) => x.name.toLowerCase().indexOf(kw) >= 0);
+  list.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true }));
+  return list;
+}
+
 function renderRooms() {
-  toast('东油适配中');
-  return;
   const bound = !!(DATA && DATA.profile && DATA.profile.studentId);
   $('rmEmpty').hidden = bound;
-  $('rmMain').hidden = !bound;
-  if (!bound) return;
-  roomInit();
-  renderRoomDays();
-  renderRoomPeriods();
-  renderRoomFilter();
-  renderRoomResult();
+  const seg = $('rmSeg');
+  if (seg) seg.hidden = !bound;
+  if (!bound) {
+    // 没绑定时两个面板都别露头：否则「全校课表」会在一个没有账号的页面上
+    // 显示一排点了没用的筛选行。
+    $('rmMain').hidden = true;
+    $('qxMain').hidden = true;
+    return;
+  }
+  const qx = ROOM.tab === 'qxkb';
+  $('rmMain').hidden = qx;
+  if (!qx) {
+    roomInit();
+    renderRoomDays();
+    renderRoomPeriods();
+    renderRoomFilter();
+    renderRoomResult();
+  }
+  renderQxkb();
+  paintRoomTabs();
+}
+
+/** 两个标签的选中态。 */
+function paintRoomTabs() {
+  const all = document.querySelectorAll('#rmSeg .rmseg-b');
+  for (let i = 0; i < all.length; i += 1) {
+    const on = all[i].getAttribute('data-rtab') === ROOM.tab;
+    all[i].classList.toggle('on', on);
+    all[i].setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+}
+
+function setRoomTab(tab) {
+  ROOM.tab = tab === 'qxkb' ? 'qxkb' : 'free';
+  renderRooms();
+  // 换标签回到顶部：从「全校课表」翻到下面再切回来，会看到一个没选日期的空白。
+  const sc = document.querySelector('#page-rooms .scroll');
+  if (sc && sc.scrollTop) sc.scrollTop = 0;
+}
+
+/* ------------------------------------------------------------ 全校课表 */
+
+/** 把教务的节次码说成人话：`0102` → `1-2`，`01020304` → `1-4`，`03` → `3`。 */
+function qxJcText(jc) {
+  const s = String(jc == null ? '' : jc).replace(/[^0-9]/g, '');
+  if (!s) return '';
+  const n = [];
+  for (let i = 0; i < s.length; i += 2) {
+    const v = s.slice(i, i + 2);
+    if (v.length === 2 && v !== '00') n.push(Number(v));
+  }
+  if (!n.length) return '';
+  return n.length === 1 ? String(n[0]) : (n[0] + '-' + n[n.length - 1]);
+}
+
+/** 教务的 `pkrq`（`2026-12-14`）→ `12/14 周一`。认不出就原样显示。 */
+function qxDateText(rq) {
+  const s = String(rq || '');
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return s;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return m[2] + '/' + m[3] + ' 周' + DAY_CN[(d.getDay() + 6) % 7];
+}
+
+function renderQxkb() {
+  const box = $('qxMain');
+  if (!box) return;
+  const bound = !!(DATA && DATA.profile && DATA.profile.studentId);
+  box.hidden = !(ROOM.tab === 'qxkb' && bound);
+  if (box.hidden) return;
+
+  if ($('qxLoading')) $('qxLoading').hidden = !QX.loading;
+  if ($('qxErrCard')) $('qxErrCard').hidden = !QX.err;
+  if (QX.err && $('qxErrText')) $('qxErrText').textContent = QX.err;
+
+  const had = Array.isArray(QX.rows);
+  // 「写个条件再查」的引导只在「没查过、没在查、没出错」时出现。
+  if ($('qxFirst')) $('qxFirst').hidden = !!(QX.loading || QX.err || had);
+  if ($('qxBldV')) $('qxBldV').textContent = QX.bldName || '不限';
+  if ($('qxWeekV')) $('qxWeekV').textContent = QX.week ? ('第 ' + QX.week + ' 周') : '全部';
+  if ($('qxDayV')) {
+    $('qxDayV').textContent = QX.day ? ('星期' + DAY_CN[Number(QX.day) - 1]) : '全部';
+  }
+
+  const r = had ? QX.rows : null;
+  if ($('qxResult')) $('qxResult').hidden = !r;
+  if (!r) {
+    if ($('qxList')) $('qxList').innerHTML = '';
+    if ($('qxSum')) $('qxSum').innerHTML = '';
+    return;
+  }
+
+  if ($('qxSum')) {
+    $('qxSum').innerHTML = r.length
+      ? ('共 <b>' + (QX.total > r.length ? (r.length + ' / ' + QX.total) : r.length) + '</b> 条排课')
+      : '没有匹配的排课';
+  }
+  if ($('qxList')) {
+    $('qxList').innerHTML = r.map((x) => {
+      const when = [qxDateText(x.rq), x.jc ? ('第' + qxJcText(x.jc) + '节') : '']
+        .filter(Boolean).join(' ');
+      const meta = [when, x.room || (x.noRoom ? '不用场地' : ''), x.cl, x.tea]
+        .filter(Boolean).join(' · ');
+      return '<div class="rmitem"><div class="rm-main">' +
+        '<div class="rm-name">' + esc(x.kc || '（没写课程名）') + '</div>' +
+        (meta ? '<div class="rm-meta">' + esc(meta) + '</div>' : '') +
+        '</div></div>';
+    }).join('');
+  }
+  if ($('qxTrunc')) {
+    $('qxTrunc').hidden = !(QX.total > r.length);
+    if (QX.total > r.length) {
+      $('qxTrunc').textContent = '只显示了前 ' + r.length + ' 条。加上周次或星期能缩到更少。';
+    }
+  }
+}
+
+/** 走不走全校课表的桥：原生壳里有 qxkb，且当前数据来自教务。 */
+function nepuHasQxkb() {
+  return !!(NATIVE && window.NativeApi &&
+    window.AndroidNepu && typeof window.AndroidNepu.qxkb === 'function' &&
+    DATA && DATA.source === 'nepu');
+}
+
+/** 查全校课表。
+ *  教务那边能筛的只有教师姓名 / 教学楼 / 周次 / 星期 —— 课程名、班级名都不是
+ *  筛选条件，所以这里不摆那一堆看着能填其实没用的输入框。 */
+async function queryQxkb() {
+  if (!DATA) { toast('先绑定东油教务'); return; }
+  if (!nepuHasQxkb()) { toast('这个版本装不了全校课表，更新一下 App', 3600); return; }
+  if (QX.loading) return;
+
+  const kw = $('qxKw') ? String($('qxKw').value || '').trim() : '';
+  QX.kw = kw;
+  // 什么条件都不给 = 把整学期七万多条全拉回来，既慢又没意义。
+  if (!kw && !QX.bld && !QX.week && !QX.day) {
+    toast('写个教师姓名，或者挑个教学楼', 3200);
+    return;
+  }
+
+  const tok = ++QX.tok;
+  QX.loading = true;
+  QX.err = '';
+  renderQxkb();
+  try {
+    const f = [];
+    if (kw) f.push('teaxm=' + encodeURIComponent(kw));
+    if (QX.bld) f.push('jzwdm=' + encodeURIComponent(QX.bld));
+    if (QX.week) f.push('zc=' + encodeURIComponent(QX.week));
+    if (QX.day) f.push('xq=' + encodeURIComponent(QX.day));
+    const r = await nepuBridgeCall('qxkb', f.join('&'));
+    if (tok !== QX.tok) return;             // 条件又变了，这份丢掉
+    QX.rows = Array.isArray(r && r.rows) ? r.rows : [];
+    QX.total = Number(r && r.total) || QX.rows.length;
+  } catch (e) {
+    if (tok !== QX.tok) return;
+    QX.rows = null;
+    QX.err = (e && e.message) || '没查成';
+  } finally {
+    if (tok === QX.tok) { QX.loading = false; renderQxkb(); }
+  }
+}
+
+/** 教学楼/周次/星期三个选择器。都存在 ROOM.opts 里那份（空教室页已经拉过一次）。 */
+function qxPickBuilding() {
+  const b = (ROOM.opts && ROOM.opts.buildings) || [];
+  if (!b.length) { toast('教学楼列表还没读上来，稍等或点「学校课表」刷新', 3200); return; }
+  openPick('教学楼', '只看这一栋的空教室和排课', [{
+    items: [{ id: '', name: '不限' }].concat(b.map((x) => ({ id: x.id, name: x.name }))),
+  }], QX.bld).then((v) => {
+    if (v === null || v === undefined) return;   // 用户取消
+    QX.bld = String(v);
+    const hit = b.find((x) => String(x.id) === QX.bld);
+    QX.bldName = hit ? hit.name : '';
+    renderQxkb();
+  });
+}
+
+function qxPickWeek() {
+  const items = [{ id: '', name: '全部' }];
+  for (let i = 1; i <= 20; i += 1) items.push({ id: String(i), name: '第 ' + i + ' 周' });
+  openPick('周次', '教务一共 20 个教学周', [{ items: items }], QX.week).then((v) => {
+    if (v === null || v === undefined) return;
+    QX.week = String(v);
+    renderQxkb();
+  });
+}
+
+function qxPickDay() {
+  const items = [{ id: '', name: '全部' }];
+  for (let i = 1; i <= 7; i += 1) items.push({ id: String(i), name: '星期' + DAY_CN[i - 1] });
+  openPick('星期', '', [{ items: items }], QX.day).then((v) => {
+    if (v === null || v === undefined) return;
+    QX.day = String(v);
+    renderQxkb();
+  });
 }
 
 /** 条件变了：先重画选中态，停手 320ms 再真去查。
@@ -7608,6 +7815,40 @@ function openRoomPicker() {
   try { inp.click(); } catch (e) { /* 什么都不做 */ }
 }
 
+/** 走不走新教务的课表接口。
+ *  两个条件缺一不可：原生壳里有 freeRooms/roomOptions，且当前数据确实来自教务
+ *  （网页版只有老 EAMS 那套 /api/free-rooms，APK 里压根没有）。 */
+function nepuHasRooms() {
+  return NATIVE && !!window.NativeApi &&
+    !!(window.AndroidNepu && typeof window.AndroidNepu.freeRooms === 'function' &&
+       typeof window.AndroidNepu.roomOptions === 'function') &&
+    !!(DATA && DATA.source === 'nepu');
+}
+
+/** 筛选项 id → 名字。查完了要在每间教室下面标「第一教学楼」。 */
+function roomOptName(kind, id) {
+  const list = ((ROOM.opts || {})[kind]) || [];
+  const hit = list.find((x) => x.id === id);
+  return hit ? hit.name : '';
+}
+
+/** 老后端（网页版）返回的是 {rooms:[{name,capacity,…}]}，新接口返回 {free:[名字]}。
+ *  统一成后者，下面的画法只认一个形状。 */
+function roomNormalize(res) {
+  if (res && Array.isArray(res.free)) return res;
+  return {
+    ok: true,
+    free: ((res && res.rooms) || []).map((x) => x.name),
+    truncated: !!(res && res.truncated),
+    empty: !!(res && res.empty),
+    dateBegin: (res && res.dateBegin) || ROOM.date,
+    periodBegin: (res && res.periodBegin) || ROOM.p1,
+    periodEnd: (res && res.periodEnd) || ROOM.p2,
+    buildingName: '',
+    typeName: '',
+  };
+}
+
 async function loadRoomOptions(force) {
   if (!DATA || ROOM.optsLoading) return;
   if (ROOM.opts && !force) return;
@@ -7615,7 +7856,9 @@ async function loadRoomOptions(force) {
   ROOM.optsErr = '';
   renderRooms();
   try {
-    const r = await api('/api/room-options');
+    const r = nepuHasRooms()
+      ? await nepuBridgeCall('roomOptions')
+      : await api('/api/room-options');
     if (r && r.ok) {
       const o = { types: r.types || [], campuses: r.campuses || [], buildings: r.buildings || [] };
       // 三个下拉全空 = 学校没给，等于没有筛选项；说成「不限」是在骗人。
@@ -7647,7 +7890,23 @@ async function queryRooms() {
   ROOM.err = '';
   renderRooms();
   try {
-    const res = await api('/api/free-rooms', {
+    let res = null;
+    if (nepuHasRooms()) {
+      const raw = await nepuBridgeCall('freeRooms', ROOM.date,
+        String(ROOM.p1), String(ROOM.p2),
+        ROOM.buildingId, ROOM.campusId, ROOM.typeId);
+      res = roomNormalize({
+        free: raw.free || [],
+        truncated: !!raw.truncated,
+        empty: !!raw.empty,
+        dateBegin: raw.date || ROOM.date,
+        periodBegin: ROOM.p1,
+        periodEnd: ROOM.p2,
+        buildingName: roomOptName('buildings', ROOM.buildingId),
+        typeName: roomOptName('types', ROOM.typeId),
+      });
+    }
+    if (!res) res = await api('/api/free-rooms', {
       date: ROOM.date,
       periodBegin: ROOM.p1,
       periodEnd: ROOM.p2,
@@ -7658,6 +7917,7 @@ async function queryRooms() {
       name: ROOM.name,
     });
     if (tok !== ROOM.tok) return;            // 条件已经换了，这份结果作废
+    res = roomNormalize(res);
     if (!res || !res.ok) {
       ROOM.res = null;
       ROOM.err = (res && res.error) || '查询失败';
@@ -8059,6 +8319,237 @@ $('grSort').addEventListener('click', () => {
   gradeShowN = 5;        // 换了排序，首屏重新从 5 门开始
   renderGrades();
 });
+// 官方成绩单：这颗按钮在 #grBody 里，成绩列表底下，跟着成绩一起出现。
+$('grTranscript').addEventListener('click', () => openTranscriptSheet());
+
+/* ---------------- 官方成绩单（2026-12-05） ----------------
+ *
+ * 用户 2026-12-05：「先做空教室加全校课表，然后再做成绩单和教学校历」。
+ *
+ * 🔴 这里给的是**教务自己生成的那张 PDF**，不是我们自己排一张表：
+ *    保研、评奖、找工作要的都是学校格式那份，自己画的再好看也不认。
+ *    教务的入口是 /new/student/cjd/printcjdnepu?...，直接回 %PDF。
+ */
+function nepuHasTranscript() {
+  return !!(NATIVE && window.NativeApi && window.AndroidNepu &&
+    typeof window.AndroidNepu.transcript === 'function');
+}
+
+function openTranscriptSheet() {
+  if (!DATA || DATA.source !== 'nepu') {
+    toast('先登录东油教务');
+    return;
+  }
+  if (!nepuHasTranscript()) {
+    // 老 APK / 网页版：这两条路都没有原生 PDF 下载能力。
+    toast('这个版本导不了成绩单，更新一下 App', 3600);
+    return;
+  }
+  const st = { lang: 'cn', lb: '01', busy: false };
+
+  const go = async () => {
+    if (st.busy) return;
+    st.busy = true;
+    const tip = $('trTip');
+    if (tip) {
+      tip.hidden = false;
+      tip.classList.remove('bad');
+      tip.textContent = '正在让教务生成 PDF，一般十几秒…';
+    }
+    try {
+      const r = await nepuBridgeCall('transcript', st.lang, st.lb);
+      const kb = Math.round((r.size || 0) / 1024);
+      if (tip) tip.textContent = '生成好了：' + r.name + '（' + kb + ' KB）。在上面选要发到哪儿。';
+    } catch (e) {
+      if (tip) {
+        tip.classList.add('bad');
+        tip.textContent = (e && e.kind === 'auth')
+          ? '登录态过期了：回账号管理同步一次再来'
+          : ((e && e.message) || '没生成出来，过会儿再试');
+      }
+    } finally {
+      st.busy = false;
+    }
+  };
+
+  const paint = () => {
+    $('sheetBody').innerHTML =
+      '<div class="sh-title">导出成绩单</div>' +
+      '<div class="sh-sub">教务生成的那份 PDF，带学校格式，可直接交</div>' +
+      '<div class="rmseg" id="trLang" role="group" aria-label="语言">' +
+      '<button class="rmseg-b' + (st.lang === 'cn' ? ' on' : '') + '" type="button" data-v="cn">中文</button>' +
+      '<button class="rmseg-b' + (st.lang === 'en' ? ' on' : '') + '" type="button" data-v="en">English</button>' +
+      '</div>' +
+      '<div class="rmseg" id="trLb" role="group" aria-label="学生类别">' +
+      '<button class="rmseg-b' + (st.lb === '01' ? ' on' : '') + '" type="button" data-v="01">在校生</button>' +
+      '<button class="rmseg-b' + (st.lb === '02' ? ' on' : '') + '" type="button" data-v="02">毕业生</button>' +
+      '</div>' +
+      // 教务那个表单里「包括公选课」是默认勾上的，我们不给关：少了公选课的
+      // 成绩单交上去会缺课，这比「多几门选修」麻烦得多。
+      '<p class="tip note">公选课一律包含在内。</p>' +
+      '<div class="sheetbtns"><button class="btn primary" id="trGo" type="button">生成并分享</button></div>' +
+      '<p class="tip" id="trTip" hidden></p>';
+    const bind = (box, key) => {
+      $(box).addEventListener('click', (ev) => {
+        const b = ev.target.closest('.rmseg-b');
+        if (!b || st.busy) return;
+        st[key] = b.dataset.v;
+        paint();
+      });
+    };
+    bind('trLang', 'lang');
+    bind('trLb', 'lb');
+    $('trGo').addEventListener('click', go);
+  };
+
+  paint();
+  $('sheetMask').hidden = false;
+}
+
+/* ---------------- 教学校历（2026-12-05） ----------------
+ *
+ * 数据是 /new/xlxx/data 的 JSON，一行一周、一天一格。
+ * 🔴 只有这里能拿到「哪天真的算休息」——按周次推算只知道「第几周」，
+ *    不知道国庆那三天、运动会那半天。所以宁可多一次请求，也不要自己算。
+ */
+const XL = { terms: null, term: '', months: null, loading: false, err: '', tok: 0 };
+
+function xlMonText(m) {
+  const s = String(m || '');
+  const p = s.split('-');
+  return p.length === 2 ? (p[0] + ' 年 ' + Number(p[1]) + ' 月') : s;
+}
+
+function xlMd(d) {
+  const p = String(d || '').split('-');
+  return p.length === 3 ? (p[1] + '-' + p[2]) : String(d || '');
+}
+
+function xlBodyHtml() {
+  if (XL.loading) return '<p class="tip note">正在读教学校历…</p>';
+  if (XL.err) {
+    return '<p class="tip note bad">' + esc(XL.err) + '</p>' +
+      '<div class="sheetbtns"><button class="btn" id="xlRetry" type="button">重试</button></div>';
+  }
+  if (!XL.months || !XL.months.length) return '<p class="tip note">教务这个学期还没排校历。</p>';
+  let html = '';
+  XL.months.forEach((mb) => {
+    const weeks = (mb && mb.weeks) || [];
+    if (!weeks.length) return;
+    html += '<div class="xlmon">' + esc(xlMonText(mb.month)) + '</div>';
+    weeks.forEach((w) => {
+      const days = (w && w.days) || [];
+      if (!days.length) return;
+      const first = days[0].d;
+      const last = days[days.length - 1].d;
+      const rest = days.filter((d) => d.rest);
+      html += '<div class="xlrow">' +
+        '<b>第 ' + esc(w.week) + ' 周</b>' +
+        '<span>' + esc(xlMd(first)) + ' ~ ' + esc(xlMd(last)) + '</span>' +
+        (rest.length ? '<em>休 ' + rest.length + ' 天</em>' : '') +
+        '</div>';
+      if (rest.length) {
+        html += '<div class="xlrest">不上课：' +
+          rest.map((d) => esc(xlMd(d.d))).join('、') +
+          (rest.length && rest.some((d) => d.note) ? '（' + esc((rest.find((d) => d.note) || {}).note) + '）' : '') +
+          '</div>';
+      }
+    });
+  });
+  return html || '<p class="tip note">教务这个学期还没排校历。</p>';
+}
+
+function openXlxxSheet() {
+  if (!DATA || DATA.source !== 'nepu') {
+    toast('先登录东油教务');
+    return;
+  }
+  if (!(NATIVE && window.AndroidNepu && typeof window.AndroidNepu.xlxx === 'function')) {
+    toast('这个版本看不了校历，更新一下 App', 3600);
+    return;
+  }
+  const myTok = ++XL.tok;
+
+  const paint = () => {
+    const cur = (XL.terms || []).filter((x) => x.id === XL.term)[0];
+    $('sheetBody').innerHTML =
+      '<div class="sh-title">教学校历</div>' +
+      '<div class="sh-sub">来自教务；哪天算休息以学校为准</div>' +
+      '<button class="row tap" id="xlTerm" type="button">' +
+      '<span class="k">学期</span>' +
+      '<span class="rowend"><span class="v muted">' +
+      esc(cur ? cur.name : (XL.term || '当前学期')) +
+      '</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>' +
+      '</button>' +
+      xlBodyHtml();
+    $('xlTerm').addEventListener('click', () => pickTerm());
+    const rt = $('xlRetry');
+    if (rt) rt.addEventListener('click', () => load(true));
+  };
+
+  const pickTerm = async () => {
+    const terms = XL.terms || [];
+    if (!terms.length) {
+      toast('学期列表还没读到');
+      return;
+    }
+    const got = await openPick('选择学期', '', [{
+      items: terms.map((t) => ({ id: t.id, name: t.name })),
+    }], XL.term);
+    // openPick 收尾时会把 sheetMask 藏掉，所以选完必须把这张卡重开一遍。
+    if (got === null) { paint(); $('sheetMask').hidden = false; return; }
+    if (got === XL.term) { paint(); $('sheetMask').hidden = false; return; }
+    XL.term = got;
+    load(true);
+  };
+
+  const load = async (force) => {
+    if (myTok !== XL.tok) return;
+    XL.err = '';
+    if (!XL.terms) {
+      XL.loading = true;
+      paint();
+      try {
+        const r = await nepuBridgeCall('xlxxTerms');
+        if (myTok !== XL.tok) return;
+        XL.terms = r.terms || [];
+        if (!XL.term) XL.term = r.current || (XL.terms[0] && XL.terms[0].id) || '';
+      } catch (e) {
+        if (myTok !== XL.tok) return;
+        XL.loading = false;
+        XL.err = (e && e.kind === 'auth') ? '登录态过期了：回账号管理同步一次再来' : ((e && e.message) || '没读到学期列表');
+        paint();
+        return;
+      }
+    }
+    if (!XL.term) {
+      XL.loading = false;
+      XL.err = '教务没给出学期，先去同步一次';
+      paint();
+      return;
+    }
+    if (!force && XL.months) { XL.loading = false; paint(); return; }
+    XL.loading = true;
+    paint();
+    try {
+      const r = await nepuBridgeCall('xlxx', XL.term);
+      if (myTok !== XL.tok) return;
+      XL.months = r.months || [];
+      XL.loading = false;
+      XL.err = '';
+    } catch (e) {
+      if (myTok !== XL.tok) return;
+      XL.months = null;
+      XL.loading = false;
+      XL.err = (e && e.kind === 'auth') ? '登录态过期了：回账号管理同步一次再来' : ((e && e.message) || '没读到校历');
+    }
+    paint();
+  };
+
+  paint();
+  $('sheetMask').hidden = false;
+  load(false);
+}
 
 function timeAgo(ts) {  const d = Math.floor(Date.now() / 1000) - ts;
   if (d < 60) return '刚刚同步';
@@ -12826,12 +13317,31 @@ $('exRetry').addEventListener('click', () => {
 });
 
 // -- 空闲教室
-$('rmGo').addEventListener('click', () => queryRooms());
+// 两个标签（2026-12-05）。用事件委托：标签按钮不会随重画换掉，但委托更省事。
+if ($('rmSeg')) {
+  $('rmSeg').addEventListener('click', (e) => {
+    const b = e.target && e.target.closest ? e.target.closest('.rmseg-b') : null;
+    if (!b) return;
+    setRoomTab(b.getAttribute('data-rtab'));
+  });
+}
+if ($('rmGo')) $('rmGo').addEventListener('click', () => queryRooms());
 $('rmRefresh').addEventListener('click', () => {
   if (!DATA) { toast('先绑定账号'); return; }
   queryRooms();
 });
 $('rmRetry').addEventListener('click', () => queryRooms());
+if ($('qxGo')) $('qxGo').addEventListener('click', () => queryQxkb());
+if ($('qxRetry')) $('qxRetry').addEventListener('click', () => queryQxkb());
+if ($('qxBldRow')) $('qxBldRow').addEventListener('click', () => qxPickBuilding());
+if ($('qxWeekRow')) $('qxWeekRow').addEventListener('click', () => qxPickWeek());
+if ($('qxDayRow')) $('qxDayRow').addEventListener('click', () => qxPickDay());
+// 教师姓名改成回车就查：这个框是页面上唯一要打字的地方。
+if ($('qxKw')) {
+  $('qxKw').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); queryQxkb(); }
+  });
+}
 $('rmFilterRow').addEventListener('click', () => {
   ROOM.filterOpen = !ROOM.filterOpen;
   renderRoomFilter();
@@ -14095,6 +14605,28 @@ async function fetchManifest() {
   return best;
 }
 
+/** 清单要求的协议号。缺字段 / 不是正整数 -> 0，即「没有要求」。 */
+function updApiOf(info) {
+  const n = Number(info && info.api);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+/** 手上这个包是不是已经不该继续用了（强制更新）。
+ *
+ *  三条**全部**满足才拦，任何一条不满足都放行：
+ *    ① 清单真的写了 `api`，而且比本构建能接受的 `APP_API` 高；
+ *    ② 清单里确实有一个比手上新的包 —— 没有可升级的目标就把人拦下来，
+ *       等于关在门外还找不到门，比不拦糟得多；
+ *    ③ 清单里有下载入口（`apk` / `apk_cn` / `page` 任一）。
+ *  「默认不阻止旧版」就是靠这三条守住的，不是靠发布者记得别写字段。 */
+function updMustUpdate(info) {
+  const need = updApiOf(info);
+  if (!need || need <= APP_API) return false;
+  if (!updNewer(info)) return false;
+  if (!(info && (info.apk || info.apk_cn || info.page))) return false;
+  return true;
+}
+
 /** 手上的版本比清单新吗。code 是整数，优先信它；老格式退回比版本号字符串。 */
 function updNewer(info) {
   // 🔴 比的是 APP_VER_CODE 不是 APP_CODE：测试版的 code 在「正式版号段 + 序号」
@@ -14123,6 +14655,160 @@ function updLabel(info) {
   const v = String((info && info.version) || '');
   const s = Number(info && info.seq) > 0 ? Number(info.seq) : 0;
   return s ? v + ' v' + s : v;
+}
+
+/* ---- 强制更新层（默认不启用）
+ *
+ *  什么时候会出现：清单里写了 `api`，而且比本构建的 `APP_API` 高。
+ *  平时清单也写 `api`，但**等于** `APP_API`，所以谁都不会被拦 ——
+ *  「默认不阻止旧版」靠的是这条等式，不是靠发布者记得别写字段。
+ *
+ *  🔴 为什么自己一层，不复用 #sheetMask：全仓有 56 处直接写
+ *     `$('sheetMask').hidden = true`（通知唤起、登录完、各种业务回调都会走），
+ *     任何一条路径都会把锁关掉，还不报错 —— 那种 bug 只会出现在用户手上。
+ *     这一层只由 updGateShow / updGateClose 两处改显隐。
+ *
+ *  🔴 这里没有「以后再说」，也不写 CFG.updSkip：锁就是锁。
+ *     出口只有两个：装上新版；或者「用浏览器下载」（走 openExternal，
+ *     不依赖 App 内的下载器 —— 那个在 CNB 分块传输时可能卡 0%）。
+ */
+let updGateInfo = null;      // 当前锁着的那个清单
+let updGateBypass = '';      // 暗门放行的 updKey（只在本次运行内有效）
+let updGateTaps = [];        // 锁屏标题上的连点时间戳
+let updGateBound = false;    // 按钮只绑一次
+
+/** 这一版是不是已经被暗门放行过。 */
+function updGateBypassed(info) {
+  return !!updGateBypass && updGateBypass === updKey(info);
+}
+
+function updGateBind() {
+  if (updGateBound) return;
+  updGateBound = true;
+  $('updGateGo').addEventListener('click', () => {
+    if (updGateInfo) updAction(updGateInfo);
+  });
+  $('updGateBrowser').addEventListener('click', () => {
+    const i = updGateInfo || {};
+    const url = i.apk_cn || i.apk || i.page || '';
+    if (!url) return;
+    if (openExternal(url)) return;
+    const tip = $('updGateTip');
+    if (tip) {
+      tip.classList.add('bad');
+      tip.textContent = '没能打开浏览器，请手动访问：' + url;
+    }
+  });
+  $('updGateLineSw').addEventListener('click', () => {
+    if (updGateInfo) updSwitchLine(updGateInfo);
+  });
+  // 暗门：标题连点五次，放行**这一版**。和「更新通道」是同一套手势，
+  // 全程没有任何提示 —— 它的用途是「发布者把 api 写错了 / 清单撤不下来」
+  // 时救人，不是给普通用户的一个选项。放行只对当前这一版有效，
+  // 清单换成下一版会重新锁上。
+  $('updGateTitle').addEventListener('click', () => {
+    const now = Date.now();
+    updGateTaps = updGateTaps.filter((t) => now - t < UPD_KNOCK_WINDOW_MS);
+    updGateTaps.push(now);
+    if (updGateTaps.length < UPD_KNOCK_TAPS) return;
+    updGateTaps = [];
+    if (updGateInfo) updGateBypass = updKey(updGateInfo);
+    updGateClose();
+  });
+}
+
+/** 盖上去。重复调用只是刷一遍内容，不会重绑按钮。 */
+function updGateShow(info) {
+  const g = $('updGate');
+  if (!g || updGateBypassed(info)) return;
+  updGateInfo = info;
+  updGateBind();
+  $('updGateSub').textContent =
+    '当前 v' + MYVER + ' · 需要更新到 ' + updLabel(info);
+  const why = String((info && info.minNote) || '').trim();
+  const whyEl = $('updGateWhy');
+  whyEl.hidden = !why;
+  whyEl.textContent = why;
+  const notes = (Array.isArray(info.notes) ? info.notes : [])
+    .filter((x) => typeof x === 'string' && x.trim());
+  const ul = $('updGateNotes');
+  ul.innerHTML = notes.map((n) => '<li>' + esc(n) + '</li>').join('');
+  ul.hidden = !notes.length;
+  g.hidden = false;
+  document.documentElement.classList.add('upd-lock');
+  updGatePaint(info);
+}
+
+/** 撤掉。清单显示「这个包已经够了」时自动走这里。 */
+function updGateClose() {
+  const g = $('updGate');
+  document.documentElement.classList.remove('upd-lock');
+  if (!g) return;
+  g.hidden = true;
+  updGateInfo = null;
+}
+
+/** 锁屏上的进度 / 按钮。和 updPaint 分开写：两边 id 不同，
+ *  同一时刻只会有一边存在（或都判空返回）。 */
+function updGatePaint(info) {
+  const g = $('updGate'), box = $('updGateProg'), bar = $('updGateBarFill');
+  const pct = $('updGatePct'), go = $('updGateGo'), tip = $('updGateTip');
+  const row = $('updGateLineRow'), sw = $('updGateLineSw');
+  if (!g || g.hidden || !box || !bar || !pct || !go || !tip) return;
+  const st = updDl ? updDl.state : 'idle';
+  const p = updDl ? updDl.pct : 0;
+
+  // 失败时不显示进度条：一条停在 100% 的红条看着像「下满了」，只会误导。
+  box.hidden = (st === 'idle' || st === 'failed');
+  // 总大小未知时用不确定态，停在 0% 的死条和「卡住」长得一样。
+  box.classList.toggle('indet', st === 'downloading' && !updDl.total);
+  if (box.classList.contains('indet')) bar.style.width = '';
+  else bar.style.width = (st === 'ready' || st === 'needperm') ? '100%' : p + '%';
+
+  const lines = updLines(info || updGateInfo || {});
+  if (row && sw) {
+    row.hidden = lines.length < 2 || st === 'ready' || st === 'needperm';
+    if (!row.hidden) {
+      const cur = (updDl && updDl.lines[updDl.i]) ? updDl.lines[updDl.i] : lines[0];
+      sw.textContent = '线路：' + cur.name;
+    }
+  }
+
+  if (st === 'downloading') {
+    go.disabled = true;
+    go.textContent = updDl.total ? ('正在下载 ' + p + '%') : '正在下载';
+    pct.textContent = (updDl.total
+      ? ('已下载 ' + (fmtBytes(updDl.got) || '0 KB') + ' / ' + fmtBytes(updDl.total) +
+         '（' + p + '%）')
+      : ('已下载 ' + (fmtBytes(updDl.got) || '0 KB') + '（这条线路没给文件大小）')) +
+      (updDl.note ? ' · ' + updDl.note : '');
+    tip.textContent = '';
+    tip.classList.remove('bad');
+  } else if (st === 'ready') {
+    go.disabled = false;
+    go.textContent = '安装';
+    pct.textContent = '下载完成，安装包已校验';
+    tip.textContent = '';
+    tip.classList.remove('bad');
+  } else if (st === 'needperm') {
+    go.disabled = false;
+    go.textContent = '去允许安装';
+    pct.textContent = '下载完成，安装包已校验';
+    tip.textContent = '还没允许安装应用。点上面的按钮去开启，回来再点一次「安装」。';
+    tip.classList.remove('bad');
+  } else if (st === 'failed') {
+    go.disabled = false;
+    go.textContent = updDl && updDl.allowBrowser ? '用浏览器下载' : '重试';
+    pct.textContent = '';
+    tip.textContent = (updDl && updDl.err) || '下载失败';
+    tip.classList.add('bad');
+  } else {
+    go.disabled = false;
+    go.textContent = '立即更新';
+    pct.textContent = '';
+    tip.textContent = '';
+    tip.classList.remove('bad');
+  }
 }
 
 /** 查一次。返回 {ok, newer, info, error}，界面怎么显示由调用方决定。
@@ -14165,6 +14851,14 @@ async function checkUpdate(manual) {
   //    version/code 完全不同，混用会把「切了没反应」演成真的。
   if (!manual && updMemo && updMemo.ch === updChannel() &&
       (Math.floor(Date.now() / 1000) - updMemo.at) < UPD_MEMO_SEC) {
+    // 命中缓存也要过一遍强制更新的判定：启动时 updForceCheck 和
+    // updAutoCheck 是两次调用，第二次必然走到这里 —— 只看 newer 的话，
+    // 锁屏会被「反正 30 秒内查过」跳过去，而那条缓存里可能正躺着一份
+    // 要求更新的清单。
+    if (updMustUpdate(updMemo.info) && !updGateBypassed(updMemo.info)) {
+      updGateShow(updMemo.info);
+      return { ok: true, newer: true, info: updMemo.info, forced: true };
+    }
     return { ok: true, newer: updNewer(updMemo.info), info: updMemo.info };
   }
   // 这一次查的是哪个通道，全程跟着走（下面的缓存写入要用它）。
@@ -14187,6 +14881,19 @@ async function checkUpdate(manual) {
     CFG.updLast = Math.floor(Date.now() / 1000);
     store.set(KEY.settings, CFG);
     updMemo = { at: CFG.updLast, ch: ch, info: info };
+
+    // 🔴 强制更新：清单要求的协议号比本构建能接受的高 —— 这个包不该继续用了。
+    //    只在「这次真的拿到了清单」之后才判定：拿不到就维持现状，绝不因为
+    //    没网就把人锁在门外（离线不锁）。代价是躲开网络也能绕过 ——
+    //    这是刻意的取舍：宁可漏掉一个不更新的人，不能让一个装了新版的人
+    //    在开学第一天流量卡住时连课表都看不了。
+    if (updMustUpdate(info) && !updGateBypassed(info)) {
+      updGateShow(info);
+      return { ok: true, newer: true, info, forced: true };
+    }
+    // 收到的是「不再强制」的清单（发布者把 api 降回去 / 这个包已经够了）：
+    // 之前盖着的那一层当场撤掉，不用等用户重开。
+    updGateClose();
 
     const newer = updNewer(info);
     if (!newer) {
@@ -14240,6 +14947,20 @@ async function updAutoCheck() {
     await checkUpdate(false);
   } catch (e) {
     // 自动检查永远不许影响启动。
+  }
+}
+
+/** 强制更新那一档的启动检查：**不看** `CFG.updOn`，也不看 `CFG.updFreq`。
+ *
+ *  关掉「自动检查更新」不该等于「可以不更新」；间隔设成每周更不该让这道门
+ *  最多晚七天才落下来 —— 那就不叫强制了。和 updAutoCheck 排在同一时刻，
+ *  撞上时 checkUpdate 的 updInflight 会让它们共用同一次请求。
+ *  查失败一律安静：离线不锁，见 checkUpdate 里那段说明。 */
+async function updForceCheck() {
+  try {
+    await checkUpdate(false);
+  } catch (e) {
+    // 启动路径，永不抛。
   }
 }
 
@@ -14366,6 +15087,9 @@ function updReason(code) {
 
 /** 按当前状态把按钮、进度条、提示刷一遍。找不到元素（弹层已关）就直接返回。 */
 function updPaint(info) {
+  // 🔴 先刷锁屏那一层：下面这几行在弹层没开时会直接 return，
+  //    而强制更新期间恰恰是「弹层没开、锁屏在」，漏了这行进度条就不动。
+  updGatePaint(info);
   const box = $('updProg'), bar = $('updBarFill'), pct = $('updPct');
   const go = $('updGo'), later = $('updLater'), tip = $('updTip');
   if (!box || !bar || !pct || !go || !later || !tip) return;
@@ -21900,8 +22624,11 @@ async function boot() {
   // 不占启动那一下。
   setTimeout(() => { try { primeSchedule(); } catch (e) { /* 预热失败不该影响启动 */ } }, 1400);
   // 查更新（2026-11-24）：5 秒后，等首屏、课表、闹钟都排完，也不跟预热抢带宽。
-  // 开关关着时 updAutoCheck 第一行就返回，这里不用再判断一遍。
-  setTimeout(() => { updAutoCheck(); }, UPD_BOOT_DELAY_MS);
+  // 🔴 先跑 updForceCheck 再跑 updAutoCheck（2026-12-05）：前者不看「自动检查」
+  //    开关、也不看间隔 —— 关掉自动检查不等于可以不更新，间隔设成每周更不是，
+  //    那会让这道门最多晚七天才落下来。两个都排在同一毫秒，撞上时
+  //    checkUpdate 的 updInflight 会让它们共用一次请求，不会打两遍网络。
+  setTimeout(() => { updForceCheck(); updAutoCheck(); }, UPD_BOOT_DELAY_MS);
 
   // 通知 / 小组件点进来的落点（0.47.8）。`p` 由 MainActivity 拼在 URL 上，
   // 应用已经开着时走 onNewIntent，直接调 window.__hytPage，不经过这里。

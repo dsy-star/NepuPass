@@ -12,12 +12,17 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -102,6 +107,498 @@ public final class NepuBridge {
         return nepuLogin == null
                 ? "{\"open\":false,\"stage\":\"none\"}"
                 : nepuLogin.stage();
+    }
+
+    // =================== 空教室 / 全校课表（2026-12-05） ===================
+    //
+    // 网页版早年那套是打老 EAMS 的 /eams/classroom/apply/free.action，
+    // 现在那个地址返回 404 —— 整块 EAMS 体系在新教务里都没有了。
+    // 新教务（强智风格）学生菜单 39 项里也没有「空闲教室」，
+    // 但「课表查询 → 全校课表」里有一个能查全校排课的分页接口：
+    //
+    //     POST /new/student/xsgrkb/paginateQxkb
+    //
+    // 每一行都带 pkrq（上课日期）、jcdm（节次码，如 0304）、jxcdmc（上课地点）。
+    // 于是「这一节哪间教室空着」可以这样算，不需要学校另外给接口：
+    //
+    //     全集 = 这一周排过课的教室（按周查，约 400 间）
+    //     占用 = 这一天这一段节次有课的教室
+    //     空   = 全集 − 占用
+    //
+    // 🔴 只算「排课占用」。考试、活动、临时借用都不在这张表里，
+    //    所以文案只能说「没排课的教室」，不能承诺「没人用」。
+
+    /** 当前学期（xnxqdm）。同步流程里本来就有同一套读法，这里按进程缓存一次。 */
+    private String cachedTerm = "";
+
+    private String currentTerm() throws Exception {
+        if (!cachedTerm.isEmpty()) return cachedTerm;
+        String body = request("GET", BASE + "/new/student/xsgrkb/main.page", null).body;
+        String t = findTermInText(body);
+        if (!t.matches("[0-9]{6}")) throw new SyncException("parse", "教务页面未提供有效当前学期");
+        cachedTerm = t;
+        return t;
+    }
+
+    /** 每周排课行数并不大（实测整周三千多行），一次拉完比分页快得多。 */
+    private static final int QXKB_ROWS = 5000;
+
+    /** 空教室的筛选项（校区 / 教学楼 / 教室类别），直接从全校课表页的 select 里抠。 */
+    @JavascriptInterface
+    public void roomOptions(final int id) {
+        worker.execute(new Runnable() {
+            @Override public void run() {
+                JSONObject result;
+                try {
+                    String html = request("GET", BASE + "/new/student/xsgrkb/qxkb.page?firstquery=true", null).body;
+                    if (!html.contains("paginateQxkb")) throw new SyncException("parse", "教务课表页结构已变化");
+                    JSONArray campuses = selectOptions(html, "xqdm");
+                    JSONArray buildings = selectOptions(html, "jzwdm");
+                    JSONArray types = selectOptions(html, "gnqdm");
+                    if (buildings.length() == 0) throw new SyncException("parse", "教务没返回教学楼列表");
+                    result = new JSONObject().put("ok", true)
+                            .put("campuses", campuses).put("buildings", buildings).put("types", types);
+                } catch (SyncException e) {
+                    result = failure(e.kind, e.getMessage());
+                } catch (java.net.SocketTimeoutException e) {
+                    result = failure("timeout", "教务请求超时，请稍后重试");
+                } catch (Exception e) {
+                    result = failure("network", "教务网络请求失败，请检查网络后重试");
+                }
+                deliver(id, result);
+            }
+        });
+    }
+
+    /** 某天某一大节的空教室。p1/p2 是节次号（1..12），jzwdm/xqdm/gnqdm 空串 = 不限。 */
+    @JavascriptInterface
+    public void freeRooms(final int id, final String rq, final String p1, final String p2,
+                          final String jzwdm, final String xqdm, final String gnqdm) {
+        worker.execute(new Runnable() {
+            @Override public void run() {
+                JSONObject result;
+                try {
+                    result = freeRoomsNow(safe(rq), intOf(p1, 1), intOf(p2, 2),
+                            safe(jzwdm), safe(xqdm), safe(gnqdm));
+                } catch (SyncException e) {
+                    result = failure(e.kind, e.getMessage());
+                } catch (java.net.SocketTimeoutException e) {
+                    result = failure("timeout", "教务请求超时，请稍后重试");
+                } catch (Exception e) {
+                    result = failure("network", "教务网络请求失败，请检查网络后重试");
+                }
+                deliver(id, result);
+            }
+        });
+    }
+
+    /** 全校课表：form 由网页侧拼好（xnxqdm/zc/xq/jcdm/jzwdm/kcdm/teaxm/...）。 */
+    @JavascriptInterface
+    public void qxkb(final int id, final String form) {
+        worker.execute(new Runnable() {
+            @Override public void run() {
+                JSONObject result;
+                try {
+                    String f = safe(form);
+                    if (f.isEmpty()) throw new SyncException("parse", "没有查询条件");
+                    if (!f.contains("xnxqdm=")) f = "xnxqdm=" + enc(currentTerm()) + "&" + f;
+                    if (!f.contains("rows=")) f = f + "&rows=50";
+                    if (!f.contains("page=")) f = f + "&page=1";
+                    JSONObject resp = postJsonObject("/new/student/xsgrkb/paginateQxkb", f);
+                    JSONArray all = rows(resp);
+                    JSONArray slim = new JSONArray();
+                    for (int i = 0; i < all.length(); i++) {
+                        JSONObject r = all.optJSONObject(i);
+                        if (r == null) continue;
+                        slim.put(new JSONObject()
+                                .put("rq", r.optString("pkrq"))
+                                .put("jc", r.optString("jcdm"))
+                                .put("room", r.optString("jxcdmc"))
+                                .put("zc", r.optString("zc"))
+                                .put("xq", r.optString("xq"))
+                                .put("kc", r.optString("kcmc"))
+                                .put("cl", r.optString("jxbmc"))
+                                .put("tea", r.optString("teaxms"))
+                                .put("num", r.optString("pkrs"))
+                                .put("noRoom", "1".equals(r.optString("bapjxcd"))));
+                    }
+                    result = new JSONObject().put("ok", true)
+                            .put("total", resp.optInt("total", slim.length()))
+                            .put("rows", slim);
+                } catch (SyncException e) {
+                    result = failure(e.kind, e.getMessage());
+                } catch (java.net.SocketTimeoutException e) {
+                    result = failure("timeout", "教务请求超时，请稍后重试");
+                } catch (Exception e) {
+                    result = failure("network", "教务网络请求失败，请检查网络后重试");
+                }
+                deliver(id, result);
+            }
+        });
+    }
+
+    private JSONObject freeRoomsNow(String rq, int p1, int p2,
+                                    String jzwdm, String xqdm, String gnqdm) throws Exception {
+        if (rq.isEmpty()) throw new SyncException("parse", "没有选日期");
+        String filter = "&jzwdm=" + enc(jzwdm) + "&xqdm=" + enc(xqdm) + "&gnqdm=" + enc(gnqdm)
+                + "&xnxqdm=" + enc(currentTerm());
+        // ① 这一天的全部排课：既能算出占用，也能顺手读到这一天的周次（zc）。
+        JSONObject day = postJsonObject("/new/student/xsgrkb/paginateQxkb",
+                "rq=" + enc(rq) + filter + "&page=1&rows=" + QXKB_ROWS);
+        JSONArray dayRows = rows(day);
+        String week = "";
+        for (int i = 0; i < dayRows.length(); i++) {
+            JSONObject r = dayRows.optJSONObject(i);
+            if (r == null) continue;
+            String z = r.optString("zc");
+            if (!z.isEmpty() && !"-1".equals(z)) { week = z; break; }
+        }
+        if (week.isEmpty()) {
+            return new JSONObject().put("ok", true).put("date", rq).put("week", "")
+                    .put("universe", 0).put("occupied", 0).put("free", new JSONArray())
+                    .put("truncated", false).put("empty", true);
+        }
+        // ② 这一周排过课的教室 = 全集。按周查而不是按学期查：
+        //    整学期七万多行要翻十几页，一周只要一次。
+        JSONObject w = postJsonObject("/new/student/xsgrkb/paginateQxkb",
+                "zc=" + enc(week) + filter + "&page=1&rows=" + QXKB_ROWS);
+        JSONArray weekRows = rows(w);
+        java.util.LinkedHashMap<String, Boolean> universe = new java.util.LinkedHashMap<String, Boolean>();
+        for (int i = 0; i < weekRows.length(); i++) {
+            JSONObject r = weekRows.optJSONObject(i);
+            if (r == null) continue;
+            String room = r.optString("jxcdmc").trim();
+            if (!room.isEmpty()) universe.put(room, Boolean.TRUE);
+        }
+        // ③ 这一天、这一段节次有课的教室 = 占用。
+        java.util.HashSet<String> busy = new java.util.HashSet<String>();
+        for (int i = 0; i < dayRows.length(); i++) {
+            JSONObject r = dayRows.optJSONObject(i);
+            if (r == null) continue;
+            if (!coversPeriod(r.optString("jcdm"), p1, p2)) continue;
+            String room = r.optString("jxcdmc").trim();
+            if (!room.isEmpty()) busy.add(room);
+        }
+        JSONArray free = new JSONArray();
+        java.util.Iterator<String> it = universe.keySet().iterator();
+        while (it.hasNext()) {
+            String room = it.next();
+            if (!busy.contains(room)) free.put(room);
+        }
+        return new JSONObject().put("ok", true).put("date", rq).put("week", week)
+                .put("universe", universe.size()).put("occupied", busy.size())
+                .put("free", free)
+                .put("truncated", weekRows.length() >= QXKB_ROWS)
+                .put("empty", false);
+    }
+
+    /** 节次码是两位一节拼起来的："0304" = 3-4 节，"01020304" = 1-4 节，"05" = 第 5 节。 */
+    private static boolean coversPeriod(String jcdm, int p1, int p2) {
+        String s = jcdm == null ? "" : jcdm.trim();
+        for (int i = 0; i < s.length(); i += 2) {
+            String two = s.substring(i, Math.min(i + 2, s.length()));
+            int n = intOf(two, -1);
+            if (n == p1 || n == p2) return true;
+        }
+        return false;
+    }
+
+    /** 抠 <select id="X"> 里的 <option>，顺手把「00001-第一教学楼{校本部}」理成「第一教学楼」。 */
+    private static JSONArray selectOptions(String html, String id) throws Exception {
+        JSONArray out = new JSONArray();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?is)<select\\b[^>]*\\bid=[\"']" + id + "[\"'][^>]*>(.*?)</select>")
+                .matcher(html);
+        if (!m.find()) return out;
+        java.util.regex.Matcher o = java.util.regex.Pattern
+                .compile("(?is)<option\\b[^>]*\\bvalue=[\"']([^\"']*)[\"'][^>]*>(.*?)</option>")
+                .matcher(m.group(1));
+        while (o.find()) {
+            String value = o.group(1);
+            String name = android.text.Html.fromHtml(o.group(2)).toString().trim();
+            if (name.isEmpty() || "全部".equals(name)) continue;
+            int dash = name.indexOf('-');
+            if (dash >= 0) name = name.substring(dash + 1).trim();
+            int brace = name.indexOf('{');
+            if (brace > 0) name = name.substring(0, brace).trim();
+            if (name.isEmpty()) continue;
+            out.put(new JSONObject().put("id", value).put("name", name));
+        }
+        return out;
+    }
+
+    private static String safe(String s) { return s == null ? "" : s.trim(); }
+
+    private static int intOf(String s, int fallback) {
+        try { return Integer.parseInt(String.valueOf(s).trim()); } catch (Exception e) { return fallback; }
+    }
+
+    // ======================================================================
+    // 成绩单（2026-12-05）
+    //
+    // 教务的「证明材料 → 成绩单」(`/new/student/cjd/find.page`) 只有四样选项，
+    // 点「预览」时它把参数拼成 GET 去 `/new/student/cjd/printcjdnepu?...`，
+    // 服务端直接吐一个 PDF（实测中文 629 KB / 英文 602 KB）。
+    //
+    // 🔴 所以这里不需要另外排版：**要的是那张官方成绩单**，自己画一张长得像的
+    //    反而没用（学校盖章的才是能交的那份）。取回字节、落地、交给系统分享。
+    // ======================================================================
+
+    /** 异常的给人看的那句话。`safeMessage` 只收 Exception，这里要收 Throwable。 */
+    private static String errText(Throwable t) {
+        if (t == null) return "未知错误";
+        String m = t.getMessage();
+        return (m == null || m.isEmpty()) ? String.valueOf(t) : m;
+    }
+
+    /** 二进制下载。`request()` 会把响应当 UTF-8 文本吞掉，PDF 走那条路必坏。 */
+    private byte[] fetchBytes(String address) throws Exception {
+        URL url = new URL(address);
+        if (!isExactEduUrl(url)) throw new SyncException("scope", "拒绝非教务目标地址");
+        HttpURLConnection c = (HttpURLConnection) url.openConnection();
+        try {
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(TIMEOUT_MS);
+            c.setReadTimeout(TIMEOUT_MS);
+            c.setRequestProperty("User-Agent", UA);
+            c.setRequestProperty("Referer", BASE + "/new/welcome.page");
+            String cookie = CookieManager.getInstance().getCookie(address);
+            if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+            int code = c.getResponseCode();
+            for (java.util.Map.Entry<String, java.util.List<String>> h : c.getHeaderFields().entrySet()) {
+                if (h.getKey() != null && h.getKey().equalsIgnoreCase("Set-Cookie")) {
+                    for (String value : h.getValue()) updateCookie(address, value);
+                }
+            }
+            if (code >= 300 && code < 400) {
+                throw new SyncException("auth", "教务会话已过期，请重新登录 WebVPN 和教务系统");
+            }
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (in != null) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    // 成绩单实测 600 KB 上下，留 12 MB 只是为了别被异常响应拖死。
+                    if (out.size() + n > 12 * 1024 * 1024) {
+                        throw new SyncException("limit", "文件超过大小上限");
+                    }
+                    out.write(buf, 0, n);
+                }
+                in.close();
+            }
+            if (code < 200 || code >= 300) throw new SyncException("http", "教务服务器返回 HTTP " + code);
+            byte[] b = out.toByteArray();
+            if (b.length < 4 || b[0] != '%' || b[1] != 'P' || b[2] != 'D' || b[3] != 'F') {
+                // 登录态掉了时服务端回的是登录页 HTML，不是 PDF —— 这一条
+                // 比「下载成功但打不开」有用得多。
+                throw new SyncException("auth", "教务没给 PDF，登录态可能已失效");
+            }
+            return b;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static String stamp() {
+        return new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+    }
+
+    /** 落地 + 拉起系统分享。返回文件名，失败抛异常。 */
+    private String saveAndSharePdf(String name, byte[] pdf) throws Exception {
+        File f = new File(ShareProvider.dir(activity), name);
+        FileOutputStream os = new FileOutputStream(f);
+        try {
+            os.write(pdf);
+        } finally {
+            os.close();
+        }
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("application/pdf");
+        send.putExtra(Intent.EXTRA_STREAM, ShareProvider.uriFor(name));
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent it = Intent.createChooser(send, "成绩单");
+        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        activity.startActivity(it);
+        return name;
+    }
+
+    /**
+     * 生成成绩单并交给系统分享。
+     *
+     * `lang`：`cn` / `en`；`xslb`：`01` 在校生 / `02` 毕业生。
+     * `xxk`（包括公选课）固定开 —— 打关了「公选课」的成绩单拿去保研/找工作会缺课，
+     * 而关掉它唯一的用处是让绩点好看一点，那不是这个 App 该帮的事。
+     */
+    @JavascriptInterface
+    public void transcript(final int id, final String lang, final String xslb) {
+        worker.execute(new Runnable() {
+            public void run() {
+                try {
+                    String l = "en".equalsIgnoreCase(lang) ? "en" : "cn";
+                    String lb = "02".equals(xslb) ? "02" : "01";
+                    // 模板号在页面 JS 里是写死的（`params.xsdms = '300112665'`），
+                    // 不排除是按学校配的，所以读页面现取一次，取不到才用这个兜底。
+                    String xsdms = "300112665";
+                    try {
+                        String page = request("GET", BASE + "/new/student/cjd/find.page", null).body;
+                        java.util.regex.Matcher m = java.util.regex.Pattern
+                                .compile("xsdms\\s*=\\s*'(\\d+)'").matcher(page);
+                        if (m.find()) xsdms = m.group(1);
+                    } catch (Exception ignored) {
+                        // 读不到就用兜底值，别因为这一趟失败把整个功能停掉
+                    }
+                    String url = BASE + "/new/student/cjd/printcjdnepu?xxk=1&cjdlx=" + l
+                            + "&xslb=" + lb + "&nobyxwjl=" + ("01".equals(lb) ? "1" : "0")
+                            + "&xsdms=" + xsdms + "&dyfs=1";
+                    byte[] pdf = fetchBytes(url);
+                    String name = "东油通-成绩单-" + ("en".equals(l) ? "英文" : "中文") + "-" + stamp() + ".pdf";
+                    saveAndSharePdf(name, pdf);
+                    JSONObject o = new JSONObject();
+                    o.put("ok", true);
+                    o.put("name", name);
+                    o.put("size", pdf.length);
+                    deliver(id, o);
+                } catch (SyncException e) {
+                    deliver(id, failure(e.kind, e.getMessage()));
+                } catch (Throwable t) {
+                    deliver(id, failure("network", errText(t)));
+                }
+            }
+        });
+    }
+
+    // ======================================================================
+    // 教学校历（2026-12-05）
+    //
+    // `/new/student/xlxx/xlxxlist.page` 里那张月历表是现算的：页面用
+    // `entss.post("/new/xlxx/data", {xnxqdm})` 拿 JSON，自己排成 5 个月 ×
+    // 每周一行。这里就把那一步的 JSON 直接要过来，排版的活留给网页。
+    //
+    // 返回的 `zt` 是「这一天算不算上课日」（`1` = 上课）：学校放假、调休
+    // 都体现在这一位，这也是校历唯一比我们按周次推算更准的地方。
+    // ======================================================================
+
+    /** 读 `select#<id>` 的选项，保留原始文字（`2026-2027-1` 不能被当成前缀切掉）。 */
+    private static JSONArray optionPairs(String html, String id) {
+        JSONArray out = new JSONArray();
+        java.util.regex.Matcher sel = java.util.regex.Pattern
+                .compile("(?is)<select\\b[^>]*\\bid=[\"']" + id + "[\"'][^>]*>(.*?)</select>")
+                .matcher(html);
+        if (!sel.find()) return out;
+        java.util.regex.Matcher op = java.util.regex.Pattern
+                .compile("(?is)<option\\b[^>]*\\bvalue=[\"']([^\"']*)[\"'][^>]*>(.*?)</option>")
+                .matcher(sel.group(1));
+        while (op.find()) {
+            String v = op.group(1).trim();
+            String t = op.group(2).replaceAll("(?is)<[^>]+>", "").trim();
+            if (v.isEmpty() || t.isEmpty()) continue;
+            JSONObject o = new JSONObject();
+            try {
+                o.put("id", v);
+                o.put("name", t);
+            } catch (Exception e) { continue; }
+            out.put(o);
+        }
+        return out;
+    }
+
+    /** 校历可选的学期 + 当前学期。 */
+    @JavascriptInterface
+    public void xlxxTerms(final int id) {
+        worker.execute(new Runnable() {
+            public void run() {
+                try {
+                    String html = request("GET", BASE + "/new/student/xlxx/xlxxlist.page", null).body;
+                    JSONArray terms = optionPairs(html, "xnxqdm");
+                    JSONObject o = new JSONObject();
+                    o.put("ok", true);
+                    o.put("terms", terms);
+                    String cur = "";
+                    try { cur = currentTerm(); } catch (Exception ignored) { }
+                    o.put("current", cur);
+                    deliver(id, o);
+                } catch (SyncException e) {
+                    deliver(id, failure(e.kind, e.getMessage()));
+                } catch (Throwable t) {
+                    deliver(id, failure("network", errText(t)));
+                }
+            }
+        });
+    }
+
+    /** 某学期的校历：按月分块，每块若干周，每周若干天。 */
+    @JavascriptInterface
+    public void xlxx(final int id, final String term) {
+        worker.execute(new Runnable() {
+            public void run() {
+                try {
+                    String t = safe(term);
+                    if (t.isEmpty()) t = currentTerm();
+                    String body = request("POST", BASE + "/new/xlxx/data", "xnxqdm=" + enc(t)).body;
+                    JSONObject root = new JSONObject(body);
+                    if (root.optInt("code", -1) != 0) {
+                        throw new SyncException("parse", "教务没给校历数据");
+                    }
+                    JSONArray blocks = root.optJSONArray("data");
+                    JSONArray months = new JSONArray();
+                    for (int i = 0; blocks != null && i < blocks.length(); i++) {
+                        JSONArray rows = blocks.optJSONArray(i);
+                        if (rows == null || rows.length() == 0) continue;
+                        String month = "";
+                        JSONArray weeks = new JSONArray();
+                        for (int j = 0; j < rows.length(); j++) {
+                            JSONArray row = rows.optJSONArray(j);
+                            if (row == null) continue;
+                            String week = "";
+                            JSONArray days = new JSONArray();
+                            for (int k = 0; k < row.length(); k++) {
+                                JSONObject cell = row.optJSONObject(k);
+                                if (cell == null) continue;
+                                String type = cell.optString("type", "");
+                                if ("zc".equals(type)) {
+                                    // 🔴 用 value（"1"），不是 fullText（"第1周"）：
+                                    //    网页那边会拼成「第 N 周」，两边都带「第…周」就重了。
+                                    week = cell.optString("value", cell.optString("fullText", ""));
+                                    continue;
+                                }
+                                if (!"day".equals(type)) continue;
+                                String full = cell.optString("fullText", "").trim();
+                                // 空格子（月首/月末凑格子用）没有日期，直接跳过。
+                                if (full.isEmpty()) continue;
+                                if (month.isEmpty()) month = cell.optString("month", "");
+                                JSONObject d = new JSONObject();
+                                d.put("d", full);
+                                d.put("rest", !"1".equals(cell.optString("zt", "")));
+                                String bz = cell.optString("bz", "").trim();
+                                if (!bz.isEmpty()) d.put("note", bz);
+                                days.put(d);
+                            }
+                            if (days.length() == 0) continue;
+                            JSONObject w = new JSONObject();
+                            w.put("week", week);
+                            w.put("days", days);
+                            weeks.put(w);
+                        }
+                        if (weeks.length() == 0) continue;
+                        JSONObject m = new JSONObject();
+                        m.put("month", month);
+                        m.put("weeks", weeks);
+                        months.put(m);
+                    }
+                    JSONObject o = new JSONObject();
+                    o.put("ok", true);
+                    o.put("term", t);
+                    o.put("months", months);
+                    deliver(id, o);
+                } catch (SyncException e) {
+                    deliver(id, failure(e.kind, e.getMessage()));
+                } catch (Throwable e) {
+                    deliver(id, failure("network", errText(e)));
+                }
+            }
+        });
     }
 
     @JavascriptInterface

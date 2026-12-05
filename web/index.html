@@ -83,6 +83,12 @@
            🔴 以前这里只有一个门图标，用户根本不知道那是干嘛的（用户原话：
               「就一个图标，用户很难知道那是干嘛的」）⇒ 改成**图标 + 文字**。
               图标负责「教室」的联想，文字负责说清楚。 -->
+      <!-- 教学校历（2026-12-05）。和空教室同一排：这三个都是「翻学校的
+           时间来用」，不是「翻我自己的课」。 -->
+      <button class="wk-btn wk-lab" id="wkCal" aria-label="教学校历">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3"/></svg>
+        <span class="wk-lab-t">校历</span>
+      </button>
       <button class="wk-btn wk-lab" id="wkRooms" aria-label="找空教室">
         <svg viewBox="0 0 24 24"><path d="M5 20V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v14"/><path d="M3 20h18"/><circle cx="14.6" cy="13" r="1"/></svg>
         <span class="wk-lab-t">空教室</span>
@@ -264,6 +270,15 @@
           <button class="grfind-sort" id="grSort">默认排序</button>
         </div>
         <div class="gradelist" id="grList"></div>
+
+        <!-- 官方成绩单（2026-12-05）。放在成绩列表底下，而不是再开一个页面：
+             用户要「成绩单」的时机就是看完成绩之后那一刻。
+             🔴 这里给的是**教务生成的那张 PDF**，不是我们自己排的 ——
+                保研/找工作要的是学校格式的那份。 -->
+        <div class="grtr">
+          <button class="btn block" id="grTranscript" type="button">导出官方成绩单</button>
+          <p class="tip note">教务生成的中文/英文 PDF，可分享到微信或另存</p>
+        </div>
       </div>
     </div>
 
@@ -367,6 +382,14 @@
     </header>
 
     <div class="scroll">
+      <!-- 两个标签：空教室 / 全校课表。
+           底栏只有 5 格，撑不下第二个入口；而这两件事都是「查教室」，
+           放进同一页比在课表顶栏再挤一颗按钮干净得多。 -->
+      <div class="rmseg" id="rmSeg" role="tablist">
+        <button class="rmseg-b on" type="button" data-rtab="free" role="tab" aria-selected="true">空教室</button>
+        <button class="rmseg-b" type="button" data-rtab="qxkb" role="tab" aria-selected="false">全校课表</button>
+      </div>
+
       <div class="empty" id="rmEmpty" hidden>
         <div class="empty-ico">
           <svg viewBox="0 0 24 24"><path d="M5 20V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v14"/><path d="M3 20h18"/><circle cx="14.6" cy="13" r="1"/></svg>
@@ -427,10 +450,55 @@
           <div class="rmsum" id="rmSum"></div>
           <!-- 容量是学校自己填的，四五百座那种明显不靠谱。一句话说清就够，
                别解释我们为什么不知道（用户 2026-10-30：面向用户、极简）。 -->
-          <div class="rmnote">容量是学校系统里填的数，可能不准。</div>
+          <div class="rmnote">按教务排课算：这一节没排课的教室。考试、活动、临时借用查不到。</div>
           <div class="rmnotice" id="rmNotice" hidden></div>
           <div class="rmlist" id="rmList"></div>
           <div class="rmtrunc" id="rmTrunc" hidden></div>
+        </div>
+      </div>
+
+      <!-- 全校课表：查「某位老师这一周在哪儿上课」。
+           教务那边能筛的只有教师姓名 / 教学楼 / 周次 / 星期（课程名和班级名
+           都不是筛选条件），所以这里就只摆这四样，不去编不存在的入口。 -->
+      <div id="qxMain" hidden>
+        <div class="card rmq">
+          <label class="rmfield rm-wide"><span>教师姓名（可以不写）</span>
+            <input id="qxKw" type="text" placeholder="如 李浩" autocomplete="off"></label>
+          <button class="row tap" id="qxBldRow" type="button">
+            <span class="k">教学楼</span>
+            <span class="rowend"><span class="v muted" id="qxBldV">不限</span>
+              <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+          </button>
+          <button class="row tap" id="qxWeekRow" type="button">
+            <span class="k">周次</span>
+            <span class="rowend"><span class="v muted" id="qxWeekV">全部</span>
+              <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+          </button>
+          <button class="row tap" id="qxDayRow" type="button">
+            <span class="k">星期</span>
+            <span class="rowend"><span class="v muted" id="qxDayV">全部</span>
+              <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+          </button>
+          <button class="btn primary block" id="qxGo" type="button">查询</button>
+        </div>
+
+        <div class="rmloading" id="qxLoading" hidden>正在查全校课表…</div>
+
+        <div class="card warncard" id="qxErrCard" hidden>
+          <h2>没查成</h2>
+          <p class="sub" id="qxErrText"></p>
+          <button class="btn primary block" id="qxRetry" type="button">再试一次</button>
+        </div>
+
+        <div class="empty rmfirst" id="qxFirst" hidden>
+          <h2>写上老师姓名，或者挑个教学楼</h2>
+          <p>不填会和全校七万多条排课对上，先给个条件再查。</p>
+        </div>
+
+        <div id="qxResult" hidden>
+          <div class="rmsum" id="qxSum"></div>
+          <div class="rmlist" id="qxList"></div>
+          <div class="rmtrunc" id="qxTrunc" hidden></div>
         </div>
       </div>
     </div>
@@ -1097,7 +1165,7 @@
             <span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
           </button>
           <div id="pcAddBox" hidden>
-            <textarea id="pcAddText" rows="3" placeholder="把短信原文贴进来，例如：&#10;【近邻宝】凭「2336-1369」到航院25号宿舍南侧4号柜S21取件。"></textarea>
+            <textarea id="pcAddText" rows="4" placeholder="把短信原文贴进来，例如：&#10;【妈妈驿站】取货码4-3-5055，您有包裹已到大庆市龙凤区东北石油大学三食堂圆通妈妈驿站，快递高峰期请及时取件，以防丢失"></textarea>
             <div class="pcaddrow">
               <span class="pcaddmsg" id="pcAddMsg"></span>
               <button class="btn primary" id="pcAddGo">收下</button>
@@ -1767,6 +1835,32 @@
     </div>
     <p class="scan-hint" id="wtScanTip">把二维码放进框里</p>
     <button class="scan-paste" id="wtScanPaste">粘贴二维码内容</button>
+  </div>
+
+  <!-- 强制更新层（默认不出现：清单里的 api 超过本构建的 APP_API 时才盖上来）。
+       🔴 不复用 #sheetMask：全仓 56 处会直接把它 hidden=true，
+          那会把锁顺手关掉而且不报错。这一层的显隐只由 updGateShow /
+          updGateClose 两处改（app.js）。 -->
+  <div class="upd-gate" id="updGate" hidden>
+    <div class="upd-gate-box">
+      <div class="sh-title" id="updGateTitle">需要先更新东油通</div>
+      <div class="sh-sub" id="updGateSub"></div>
+      <p class="upd-gate-why" id="updGateWhy" hidden></p>
+      <ul class="updnotes" id="updGateNotes"></ul>
+      <div class="updprog" id="updGateProg" hidden>
+        <div class="updbar"><i id="updGateBarFill"></i></div>
+        <p class="tip note" id="updGatePct"></p>
+      </div>
+      <div class="updline" id="updGateLineRow" hidden>
+        <button class="updline-sw" id="updGateLineSw">线路：国内线路</button>
+        <span class="updline-k">下不动就换一条</span>
+      </div>
+      <p class="tip note" id="updGateTip"></p>
+      <div class="sheetbtns">
+        <button class="btn" id="updGateBrowser">用浏览器下载</button>
+        <button class="btn primary" id="updGateGo">立即更新</button>
+      </div>
+    </div>
   </div>
 
   <!-- 课程详情 / 各种弹层 -->

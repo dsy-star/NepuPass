@@ -101,6 +101,31 @@ def read_version():
     return version, code - 10 + seq, channel, seq
 
 
+def read_api():
+    """从 web/app.js 读 APP_API（更新协议号）。
+
+    它不是版本号，是「我这一版认到第几版清单」的说法。
+    清单里的 api 比本包的 APP_API 大，App 就锁屏要求先更新 ——
+    所以只有真的旧版不能用（接口换了、数据结构改了）时才 +1 再发版。
+    平时它和清单里的 api 一样，谁都拦不到谁。
+
+    为什么不拿版本号当门槛：号段有正式版（整十）和测试版（band 下面）
+    两套，拿 code 比大小会把功能一样的测试版一起拦掉。
+    """
+    try:
+        app = APP_JS.read_text(encoding="utf-8")
+    except OSError as e:
+        die("读不到 %s：%s" % (APP_JS, e))
+
+    m = re.search(r"^const APP_API = (\d+);", app, re.M)
+    if not m:
+        die("web/app.js 里没找到 APP_API —— 强制更新靠它，别删")
+    api = int(m.group(1))
+    if api < 1:
+        die("APP_API 必须是正整数（当前 %d）" % api)
+    return api
+
+
 def apk_name(version, seq):
     """安装包文件名。必须和 build_apk.py 的 sign() 拼出来的完全一致 ——
     清单里的 apk / apk_cn 就是这个文件在网上的两个名字。"""
@@ -199,9 +224,12 @@ def main():
                     help="输出根目录（默认 ./pub）；测试版会写进其中的 beta/ 子目录")
     ap.add_argument("--apk", default=None,
                     help="安装包路径（默认 android/dist/dongyoutong-<版本>[-vN].apk）")
+    ap.add_argument("--min-note", default="",
+                    help="强制更新时给用户看的一句理由（没升级 APP_API 就别填）")
     args = ap.parse_args()
 
     version, code, channel, seq = read_version()
+    api = read_api()
     name = apk_name(version, seq)
     apk = Path(args.apk) if args.apk else DIST / name
     if not apk.is_file():
@@ -233,6 +261,9 @@ def main():
         "name": "东油通",
         "version": version,
         "code": code,
+        # 清单说的「认到第几版协议」。App 的 APP_API 比它小就锁屏（强制更新）。
+        # 缺这个字段 = 没有要求，老清单和老包都照旧。
+        "api": api,
         "size": size,
         "sha256": sha,
         # 🔴 两个入口指向同一个文件。cn 那条排在前面（web/app.js 的 UPD_LINES
@@ -247,6 +278,10 @@ def main():
     if channel == "beta":
         manifest["seq"] = seq
         manifest["channel"] = "beta"
+    # 给用户看的「为什么现在非更不可」。只有 APP_API 真升了一级才写，
+    # 平时空着 —— 没理由的强制更新比不更新还气人。
+    if args.min_note:
+        manifest["minNote"] = args.min_note
     # 缩进 2 是为了让人 git diff 得下去；ensure_ascii=False 让中文原样存，
     # 别变成 \u4e1c 那种谁也看不懂的东西。
     (out / "version.json").write_text(
@@ -269,6 +304,7 @@ def main():
     print("VERSION=%s" % version)
     print("SEQ=%d" % seq)
     print("CODE=%d" % code)
+    print("API=%d" % api)
     print("TAG=%s" % tag)
     print("APK=%s" % name)
     # 🔴 用 as_posix() 而不是 str()（2026-11-30 撞过）：Windows 上

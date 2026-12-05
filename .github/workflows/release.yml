@@ -104,9 +104,14 @@ jobs:
       - name: 生成更新清单
         id: pub
         shell: bash
+        env:
+          UPDATE_MIN_NOTE: ${{ vars.UPDATE_MIN_NOTE }}
         run: |
           set -euo pipefail
-          eval "$(python tools/make_update_json.py --out pub)"
+          # 强制更新的「为什么」从仓库变量来（Settings → Variables →
+          # UPDATE_MIN_NOTE），因为它是运营措辞，不该进代码历史。
+          # 没配就是空串，清单里不会写 minNote，锁屏上只有版本号和更新内容。
+          eval "$(python tools/make_update_json.py --out pub --min-note "${UPDATE_MIN_NOTE:-}")"
           # 🔴 tag 和包里记的通道/版本必须一致：清单里的安装包地址是按
           #    tag 和版本号拼的，对不上就是发了一份指向 404 的清单，而 App 会照它去下。
           if [ "$TAG" != "${GITHUB_REF_NAME}" ]; then
@@ -122,6 +127,11 @@ jobs:
             echo "::error::app.js 是 APP_CHANNEL='stable' 但 APP_BETA_SEQ=$SEQ —— 正式版必须归零"
             exit 1
           fi
+          # api 大于 1 意味着这一版之后，协议号更小的旧包会被锁屏要求更新。
+          # 不拦，只提醒 —— 这是件该在日志里留痕的事，但不是错误。
+          if [ "$API" != "1" ]; then
+            echo "::notice::清单 api=$API：APP_API 低于 $API 的旧版会收到强制更新"
+          fi
           LABEL="$VERSION"
           [ "$SEQ" != "0" ] && LABEL="$VERSION v$SEQ"
           {
@@ -129,6 +139,7 @@ jobs:
             echo "version=$VERSION"
             echo "seq=$SEQ"
             echo "code=$CODE"
+            echo "api=$API"
             echo "tag=$TAG"
             echo "label=$LABEL"
             echo "apk=$APK"
