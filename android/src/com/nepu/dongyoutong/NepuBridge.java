@@ -170,15 +170,16 @@ public final class NepuBridge {
         });
     }
 
-    /** 某天某一大节的空教室。p1/p2 是节次号（1..12），jzwdm/xqdm/gnqdm 空串 = 不限。 */
+    /** 某一周的某一天、某一大节的空教室。zc 是周次，xq 是星期（1=周一）。 */
     @JavascriptInterface
-    public void freeRooms(final int id, final String rq, final String p1, final String p2,
+    public void freeRooms(final int id, final String zc, final String xq,
+                          final String p1, final String p2,
                           final String jzwdm, final String xqdm, final String gnqdm) {
         worker.execute(new Runnable() {
             @Override public void run() {
                 JSONObject result;
                 try {
-                    result = freeRoomsNow(safe(rq), intOf(p1, 1), intOf(p2, 2),
+                    result = freeRoomsNow(safe(zc), safe(xq), intOf(p1, 1), intOf(p2, 2),
                             safe(jzwdm), safe(xqdm), safe(gnqdm));
                 } catch (SyncException e) {
                     result = failure(e.kind, e.getMessage());
@@ -237,31 +238,14 @@ public final class NepuBridge {
         });
     }
 
-    private JSONObject freeRoomsNow(String rq, int p1, int p2,
+    private JSONObject freeRoomsNow(String zc, String xq, int p1, int p2,
                                     String jzwdm, String xqdm, String gnqdm) throws Exception {
-        if (rq.isEmpty()) throw new SyncException("parse", "没有选日期");
+        if (zc.isEmpty()) throw new SyncException("parse", "没算出来是第几周");
         String filter = "&jzwdm=" + enc(jzwdm) + "&xqdm=" + enc(xqdm) + "&gnqdm=" + enc(gnqdm)
                 + "&xnxqdm=" + enc(currentTerm());
-        // ① 这一天的全部排课：既能算出占用，也能顺手读到这一天的周次（zc）。
-        JSONObject day = postJsonObject("/new/student/xsgrkb/paginateQxkb",
-                "rq=" + enc(rq) + filter + "&page=1&rows=" + QXKB_ROWS);
-        JSONArray dayRows = rows(day);
-        String week = "";
-        for (int i = 0; i < dayRows.length(); i++) {
-            JSONObject r = dayRows.optJSONObject(i);
-            if (r == null) continue;
-            String z = r.optString("zc");
-            if (!z.isEmpty() && !"-1".equals(z)) { week = z; break; }
-        }
-        if (week.isEmpty()) {
-            return new JSONObject().put("ok", true).put("date", rq).put("week", "")
-                    .put("universe", 0).put("occupied", 0).put("free", new JSONArray())
-                    .put("truncated", false).put("empty", true);
-        }
-        // ② 这一周排过课的教室 = 全集。按周查而不是按学期查：
-        //    整学期七万多行要翻十几页，一周只要一次。
+        // ① 这一周排过课的教室 = 全集。教务的 paginateQxkb 不认 rq，只认 zc 和 xq。
         JSONObject w = postJsonObject("/new/student/xsgrkb/paginateQxkb",
-                "zc=" + enc(week) + filter + "&page=1&rows=" + QXKB_ROWS);
+                "zc=" + enc(zc) + filter + "&page=1&rows=" + QXKB_ROWS);
         JSONArray weekRows = rows(w);
         java.util.LinkedHashMap<String, Boolean> universe = new java.util.LinkedHashMap<String, Boolean>();
         for (int i = 0; i < weekRows.length(); i++) {
@@ -270,8 +254,12 @@ public final class NepuBridge {
             String room = r.optString("jxcdmc").trim();
             if (!room.isEmpty()) universe.put(room, Boolean.TRUE);
         }
-        // ③ 这一天、这一段节次有课的教室 = 占用。
+        // ② 这一天这一段节次有课的教室 = 占用。
         java.util.HashSet<String> busy = new java.util.HashSet<String>();
+        JSONObject day = postJsonObject("/new/student/xsgrkb/paginateQxkb",
+                "zc=" + enc(zc) + (xq.isEmpty() ? "" : "&xq=" + enc(xq)) + filter
+                        + "&page=1&rows=" + QXKB_ROWS);
+        JSONArray dayRows = rows(day);
         for (int i = 0; i < dayRows.length(); i++) {
             JSONObject r = dayRows.optJSONObject(i);
             if (r == null) continue;
@@ -285,7 +273,7 @@ public final class NepuBridge {
             String room = it.next();
             if (!busy.contains(room)) free.put(room);
         }
-        return new JSONObject().put("ok", true).put("date", rq).put("week", week)
+        return new JSONObject().put("ok", true).put("week", zc)
                 .put("universe", universe.size()).put("occupied", busy.size())
                 .put("free", free)
                 .put("truncated", weekRows.length() >= QXKB_ROWS)

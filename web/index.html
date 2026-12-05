@@ -83,12 +83,6 @@
            🔴 以前这里只有一个门图标，用户根本不知道那是干嘛的（用户原话：
               「就一个图标，用户很难知道那是干嘛的」）⇒ 改成**图标 + 文字**。
               图标负责「教室」的联想，文字负责说清楚。 -->
-      <!-- 教学校历（2026-12-05）。和空教室同一排：这三个都是「翻学校的
-           时间来用」，不是「翻我自己的课」。 -->
-      <button class="wk-btn wk-lab" id="wkCal" aria-label="教学校历">
-        <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3"/></svg>
-        <span class="wk-lab-t">校历</span>
-      </button>
       <button class="wk-btn wk-lab" id="wkRooms" aria-label="找空教室">
         <svg viewBox="0 0 24 24"><path d="M5 20V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v14"/><path d="M3 20h18"/><circle cx="14.6" cy="13" r="1"/></svg>
         <span class="wk-lab-t">空教室</span>
@@ -271,14 +265,6 @@
         </div>
         <div class="gradelist" id="grList"></div>
 
-        <!-- 官方成绩单（2026-12-05）。放在成绩列表底下，而不是再开一个页面：
-             用户要「成绩单」的时机就是看完成绩之后那一刻。
-             🔴 这里给的是**教务生成的那张 PDF**，不是我们自己排的 ——
-                保研/找工作要的是学校格式的那份。 -->
-        <div class="grtr">
-          <button class="btn block" id="grTranscript" type="button">导出官方成绩单</button>
-          <p class="tip note">教务生成的中文/英文 PDF，可分享到微信或另存</p>
-        </div>
       </div>
     </div>
 
@@ -356,7 +342,7 @@
       <div id="calBody"></div>
 
       <p class="calnote">
-        东油校历尚未接入，学期安排以学校通知为准。
+        休息日以学校教务系统的校历为准。
       </p>
 
       <!-- 「作业进日历」（0.52.3 v6）：从「学习」页列表底下搬来的。
@@ -1165,7 +1151,7 @@
             <span class="rowend"><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
           </button>
           <div id="pcAddBox" hidden>
-            <textarea id="pcAddText" rows="4" placeholder="把短信原文贴进来，例如：&#10;【妈妈驿站】取货码4-3-5055，您有包裹已到大庆市龙凤区东北石油大学三食堂圆通妈妈驿站，快递高峰期请及时取件，以防丢失"></textarea>
+            <textarea id="pcAddText" rows="4" placeholder="把短信原文贴进来，例如：&#10;【妈妈驿站】取货码x-x-xxxx，您有包裹已到大庆市龙凤区东北石油大学三食堂圆通妈妈驿站，快递高峰期请及时取件，以防丢失"></textarea>
             <div class="pcaddrow">
               <span class="pcaddmsg" id="pcAddMsg"></span>
               <button class="btn primary" id="pcAddGo">收下</button>
@@ -1681,6 +1667,20 @@
           <span class="k">校园服务</span>
           <span class="rowend">
             <span class="v muted">东油适配中</span>
+            <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+          </span>
+        </button>
+        <button class="row tap" id="cpRooms">
+          <span class="k">空闲教室</span>
+          <span class="rowend">
+            <span class="v muted">按周次和节次查</span>
+            <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+          </span>
+        </button>
+        <button class="row tap" id="cpTranscript">
+          <span class="k">官方成绩单</span>
+          <span class="rowend">
+            <span class="v muted">中文 / English</span>
             <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
           </span>
         </button>

@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 1;
+const APP_BETA_SEQ = 2;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -5445,8 +5445,6 @@ document.addEventListener('visibilitychange', () => {
    进出都走 switchTab —— 不要自己改 hidden，否则 CUR_PAGE、底部高亮、
    系统返回键三处会互相打架。 */
 $('wkRooms').addEventListener('click', () => switchTab('rooms'));
-// 教学校历：不占一个底部 tab，从课表顶栏弹出来（2026-12-05）。
-$('wkCal').addEventListener('click', () => openXlxxSheet());
 $('calBack').addEventListener('click', () => switchTab('schedule'));
 // 后台自动（0.50.0 v9）：入口从学习页搬来「我的」标题行右边。
 // 它管着学习通和积分任务两件事，本来就该是「这台手机的设置」，不是某个页面的按钮。
@@ -7881,6 +7879,19 @@ async function loadRoomOptions(force) {
   }
 }
 
+/** 这一天是第几周。教务只认周次，不认日期。 */
+function roomWeek(ymd) {
+  const d = parseYmd(ymd);
+  if (!d) return 1;
+  return Math.floor(Math.round((d - startDate()) / 86400000) / 7) + 1;
+}
+
+/** 这一天是星期几，1=周一（教务口径）。 */
+function roomDow(ymd) {
+  const d = parseYmd(ymd);
+  return d ? ((d.getDay() + 6) % 7) + 1 : 1;
+}
+
 async function queryRooms() {
   if (!DATA) { toast('先绑定账号'); return; }
   // 单飞：查询期间又改了条件，只记一个「等会儿再查」，绝不并发打学校服务器。
@@ -7892,14 +7903,15 @@ async function queryRooms() {
   try {
     let res = null;
     if (nepuHasRooms()) {
-      const raw = await nepuBridgeCall('freeRooms', ROOM.date,
+      const raw = await nepuBridgeCall('freeRooms',
+        String(roomWeek(ROOM.date)), String(roomDow(ROOM.date)),
         String(ROOM.p1), String(ROOM.p2),
         ROOM.buildingId, ROOM.campusId, ROOM.typeId);
       res = roomNormalize({
         free: raw.free || [],
         truncated: !!raw.truncated,
         empty: !!raw.empty,
-        dateBegin: raw.date || ROOM.date,
+        dateBegin: ROOM.date,
         periodBegin: ROOM.p1,
         periodEnd: ROOM.p2,
         buildingName: roomOptName('buildings', ROOM.buildingId),
@@ -8319,8 +8331,6 @@ $('grSort').addEventListener('click', () => {
   gradeShowN = 5;        // 换了排序，首屏重新从 5 门开始
   renderGrades();
 });
-// 官方成绩单：这颗按钮在 #grBody 里，成绩列表底下，跟着成绩一起出现。
-$('grTranscript').addEventListener('click', () => openTranscriptSheet());
 
 /* ---------------- 官方成绩单（2026-12-05） ----------------
  *
@@ -8457,98 +8467,6 @@ function xlBodyHtml() {
     });
   });
   return html || '<p class="tip note">教务这个学期还没排校历。</p>';
-}
-
-function openXlxxSheet() {
-  if (!DATA || DATA.source !== 'nepu') {
-    toast('先登录东油教务');
-    return;
-  }
-  if (!(NATIVE && window.AndroidNepu && typeof window.AndroidNepu.xlxx === 'function')) {
-    toast('这个版本看不了校历，更新一下 App', 3600);
-    return;
-  }
-  const myTok = ++XL.tok;
-
-  const paint = () => {
-    const cur = (XL.terms || []).filter((x) => x.id === XL.term)[0];
-    $('sheetBody').innerHTML =
-      '<div class="sh-title">教学校历</div>' +
-      '<div class="sh-sub">来自教务；哪天算休息以学校为准</div>' +
-      '<button class="row tap" id="xlTerm" type="button">' +
-      '<span class="k">学期</span>' +
-      '<span class="rowend"><span class="v muted">' +
-      esc(cur ? cur.name : (XL.term || '当前学期')) +
-      '</span><svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>' +
-      '</button>' +
-      xlBodyHtml();
-    $('xlTerm').addEventListener('click', () => pickTerm());
-    const rt = $('xlRetry');
-    if (rt) rt.addEventListener('click', () => load(true));
-  };
-
-  const pickTerm = async () => {
-    const terms = XL.terms || [];
-    if (!terms.length) {
-      toast('学期列表还没读到');
-      return;
-    }
-    const got = await openPick('选择学期', '', [{
-      items: terms.map((t) => ({ id: t.id, name: t.name })),
-    }], XL.term);
-    // openPick 收尾时会把 sheetMask 藏掉，所以选完必须把这张卡重开一遍。
-    if (got === null) { paint(); $('sheetMask').hidden = false; return; }
-    if (got === XL.term) { paint(); $('sheetMask').hidden = false; return; }
-    XL.term = got;
-    load(true);
-  };
-
-  const load = async (force) => {
-    if (myTok !== XL.tok) return;
-    XL.err = '';
-    if (!XL.terms) {
-      XL.loading = true;
-      paint();
-      try {
-        const r = await nepuBridgeCall('xlxxTerms');
-        if (myTok !== XL.tok) return;
-        XL.terms = r.terms || [];
-        if (!XL.term) XL.term = r.current || (XL.terms[0] && XL.terms[0].id) || '';
-      } catch (e) {
-        if (myTok !== XL.tok) return;
-        XL.loading = false;
-        XL.err = (e && e.kind === 'auth') ? '登录态过期了：回账号管理同步一次再来' : ((e && e.message) || '没读到学期列表');
-        paint();
-        return;
-      }
-    }
-    if (!XL.term) {
-      XL.loading = false;
-      XL.err = '教务没给出学期，先去同步一次';
-      paint();
-      return;
-    }
-    if (!force && XL.months) { XL.loading = false; paint(); return; }
-    XL.loading = true;
-    paint();
-    try {
-      const r = await nepuBridgeCall('xlxx', XL.term);
-      if (myTok !== XL.tok) return;
-      XL.months = r.months || [];
-      XL.loading = false;
-      XL.err = '';
-    } catch (e) {
-      if (myTok !== XL.tok) return;
-      XL.months = null;
-      XL.loading = false;
-      XL.err = (e && e.kind === 'auth') ? '登录态过期了：回账号管理同步一次再来' : ((e && e.message) || '没读到校历');
-    }
-    paint();
-  };
-
-  paint();
-  $('sheetMask').hidden = false;
-  load(false);
 }
 
 function timeAgo(ts) {  const d = Math.floor(Date.now() / 1000) - ts;
@@ -8691,6 +8609,8 @@ $('rowProfile').addEventListener('click', openProfileSheet);
    🔴 0.35.0：同源的「找空教室」删掉了。空教室在课表页顶部已经有一个带字
       的按钮，两处都能进只会让人猜「这是不是同一个地方」。 */
 $('rowCalendar').addEventListener('click', () => switchTab('calendar'));
+$('cpRooms').addEventListener('click', () => switchTab('rooms'));
+$('cpTranscript').addEventListener('click', () => openTranscriptSheet());
 // 「作业进日历」（0.52.3 v6）：从「学习」页搬过来，见 index.html 那段说明。
 // 🔴 一个 id 一处监听。以前这条挂在「我的」那一行（#rowIcs）上，
 //    那一行撤掉之后这里必须跟着换 —— 忘了换就是「按钮在、点了没反应」。
@@ -19533,136 +19453,86 @@ function calCurrent(today) {
   return { term: lastTerm, st: calState(lastTerm, today) };
 }
 
-function renderCalendar() {
-  $('calLab').textContent = '东油校历适配中';
-  $('calWeek').textContent = '待接入';
-  $('calRange').textContent = '';
-  $('calFill').style.width = '0%';
-  $('calBody').innerHTML = '<div class="card"><p class="tip note">东油适配中，请以学校发布的校历为准。</p></div>';
-  return;
-  const today = today0();
-  const cur = calCurrent(today);
-  const term = cur.term;
-  const st = cur.st;
-  const curIdx = CAL_TERMS.indexOf(term);
-
-  $('calLab').textContent = CAL_YEAR + ' 学年 · ' + term.name;
-
-  const wk = $('calWeek');
-  const rng = $('calRange');
-  const fill = $('calFill');
-  const find = $('calFind');
-
-  if (st.phase === 'in') {
-    wk.textContent = '第 ' + st.week + ' 周';
-    rng.textContent = calMd(st.wStart) + ' – ' + calMd(st.wEnd);
-    fill.style.width = Math.round((st.week / term.weeks) * 100) + '%';
-    const left = term.weeks - st.week;
-    const days = Math.round((parseYmd(term.holiday.d) - today) / 86400000);
-    const parts = [];
-    if (left <= 0) parts.push('本周就是考试周');
-    else if (left === 1) parts.push('下周就是考试周');
-    else parts.push('距考试周还有 ' + left + ' 周');
-    if (days > 0) parts.push(term.holiday.label + '还有 ' + days + ' 天');
-    find.textContent = parts.join(' · ');
-  } else if (st.phase === 'before') {
-    // 别把「还没开学」显示成「第 1 周」—— 那是拿一个假数字冒充事实
-    wk.textContent = '还没开学';
-    rng.textContent = calMd(st.s) + ' 开始';
-    fill.style.width = '0%';
-    find.textContent = '还有 ' + st.toStart + ' 天开学 · ' +
-      term.name + '共 ' + term.weeks + ' 周';
-  } else {
-    wk.textContent = '已放假';
-    rng.textContent = calMd(st.last) + ' 结束';
-    fill.style.width = '100%';
-    find.textContent = term.name + '已结束 ' + st.over + ' 天 · 下一学期见下方';
-  }
-
-  // 两个学期都列出来：在读的那个在前，另一个在后 —— 顺序跟着时间走，
-  // 不因为「哪个是当前学期」而调换，否则用户每次都要重新找。
-  //
-  // 0.33.0：**非当前学期默认收起**（点标题展开）。
-  // 两个学期全摊开是 14 条 = 721px，一页 933、可用只有 726 —— 必须滑。
-  // 收起以后当前学期 9 条 + 两个学期头 = 约 490，一屏装得下。
-  // 🔴 收起的那个学期只显示「几号到几号」，不显示任何日期条目 ——
-  //    要看得点一下，这是用户自己的选择。
-  let html = '';
-  for (let i = 0; i < CAL_TERMS.length; i++) {
-    const t = CAL_TERMS[i];
-    const ts = calState(t, today);
-    // 当前学期默认展开（除非用户点过收起），另一个默认收起。
-    // 🔴 `CAL.fold[i]` 存的是「用户手点之后的状态」：一旦点过就以它为准，
-    //    没点过才回落到默认。别拿「和默认反着来」当语义 —— 那样第一次点
-    //    收起会变成「再点还是收起」（实测：第二个学期永远展不开）。
-    const open = (CAL.fold[i] === undefined) ? (i === curIdx) : CAL.fold[i];
-    html += '<button class="calsec tap" data-cali="' + i + '" aria-expanded="' +
-      (open ? 'true' : 'false') + '">' +
-      '<h2>' + esc(t.name) + '</h2>' +
-      '<span>' + calMd(ts.s) + ' – ' + calMd(ts.last) + '</span>' +
-      '<svg class="rowico calchev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>' +
-      '</button>';
-    if (!open) continue;
-    // 先数一数「今天之前」有几条 —— 收起来的是它们，不是删。
-    let firstUp = t.marks.length;
-    for (let j = 0; j < t.marks.length; j++) {
-      const m = t.marks[j];
-      const md = parseYmd(m.d);
-      const me = m.e ? parseYmd(m.e) : md;
-      if (me >= today) { firstUp = j; break; }
-    }
-    const hide = Math.max(0, firstUp - CAL_PAST_KEEP);
-    const showPast = !!CAL.past[i];
-    html += '<ul class="caltl">';
-    if (hide > 0) {
-      html += '<li class="calpast"><button class="calpast-btn" data-calpast="' + i +
-        '" aria-expanded="' + (showPast ? 'true' : 'false') + '">' +
-        (showPast ? '收起开学前那几条' : '前面还有 ' + hide + ' 条（开学前）') +
-        '<svg class="rowico calchev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>' +
-        '</button></li>';
-    }
-    // 「下一件事」只认**开始日期在今天或以后**的第一条。
-    // 不能拿「结束日期」判 —— 理论教学那条跨整学期，用它判会一直霸占高亮。
-    let marked = false;
-    for (let j = 0; j < t.marks.length; j++) {
-      const m = t.marks[j];
-      if (j < hide && !showPast) continue;
-      const md = parseYmd(m.d);
-      const me = m.e ? parseYmd(m.e) : md;
-      let cls = '';
-      if (me < today) cls = ' past';
-      else if (!marked && md >= today) { cls = ' next'; marked = true; }
-      const lab = m.w || (m.e && m.e !== m.d ? calMd(md) + '–' + calMd(me) : calMd(md));
-      html += '<li class="' + cls.trim() + '"><span class="d">' + esc(lab) +
-        '</span><span class="t">' + esc(m.t) + '</span></li>';
-    }
-    html += '</ul>';
-  }
-  $('calBody').innerHTML = html;
+function nepuHasXlxx() {
+  return NATIVE && window.NativeApi && DATA && DATA.source === 'nepu'
+    && window.AndroidNepu && typeof window.AndroidNepu.xlxx === 'function';
 }
 
-// ------------------------------------------------------------------ 校园（智慧门户）
-/*
- * 这一页装的是**智慧门户**的东西，跟教务系统是两套账号：
- *   · 密码不一样（实测自助服务 9 位、门户 10 位）
- *   · 登录要算一道**算术验证码**，而且**错 5 次锁号**
- *
- * 三条硬规矩：
- *   1. **绝不自动登录、绝不 OCR 验证码** —— 锁号是用户自己的损失，省那 5 秒不值。
- *   2. 连一次由用户自己输；之后靠 CASTGC（CAS 的「身份证」）静默换票，
- *      门票（customsid）过期也不用重输密码。实测 CASTGC 撑不过 7.2 小时，
- *      但只要在失效前用一次就会续期 —— 「偶尔打开一次」的人基本不会掉线。
- *   3. 过期就老实说「要重新登录」。🔴 **不许**把「没读到」显示成「没有数据」：
- *      余额读不到时显示「—」而不是「0.00 元」—— 后者会让人以为钱没了。
- */
+function renderCalendar() {
+  const lab = $('calLab');
+  const body = $('calBody');
+  if (!nepuHasXlxx()) {
+    lab.textContent = '教学校历';
+    $('calWeek').textContent = '—';
+    $('calRange').textContent = '';
+    $('calFill').style.width = '0%';
+    $('calFind').textContent = '';
+    body.innerHTML = '<div class="card"><p class="tip note">登录东油教务后才能读教学校历。</p></div>';
+    return;
+  }
+  lab.textContent = '教学校历';
+  const tok = ++XL.tok;
+  XL.loading = true;
+  XL.err = '';
+  if (!XL.months) body.innerHTML = xlBodyHtml();
+  loadXlxx(tok);
+}
 
-/** 学习通的课程页。
- *
- *  为什么是「送过去」而不是「读回来」：它的作业/考试没有一次性拿全的接口，
- *  藏在每门课的 iframe 里，爬一轮 20 多次请求、15 秒起步；超星一改版就
- *  静默返回 0 条。一个「可能读不到」的提醒比没有提醒更危险。
- *  用系统浏览器打开，登录一次之后 cookie 长期有效，不用每次输密码。
- */
+async function loadXlxx(tok) {
+  try {
+    if (!XL.term || !XL.months) {
+      const t = await nepuBridgeCall('xlxxTerms');
+      if (tok !== XL.tok) return;
+      XL.terms = t.terms || [];
+      if (!XL.term) XL.term = t.current || ((XL.terms[0] || {}).id) || '';
+      const hit = XL.terms.filter((x) => x.id === XL.term)[0];
+      if (hit && hit.name) $('calLab').textContent = '教学校历 · ' + hit.name;
+    }
+    const r = await nepuBridgeCall('xlxx', XL.term);
+    if (tok !== XL.tok) return;
+    XL.months = r.months || [];
+    XL.loading = false;
+  } catch (e) {
+    if (tok !== XL.tok) return;
+    XL.loading = false;
+    XL.err = (e && e.message) || '没读到教学校历';
+  }
+  paintXlxx();
+}
+
+function paintXlxx() {
+  const body = $('calBody');
+  body.innerHTML = xlBodyHtml();
+  const retry = $('xlRetry');
+  if (retry) {
+    retry.addEventListener('click', () => {
+      XL.months = null;
+      XL.loading = false;
+      XL.err = '';
+      renderCalendar();
+    });
+  }
+  const weeks = [];
+  (XL.months || []).forEach((mb) => (mb.weeks || []).forEach((w) => {
+    const ds = (w.days || []).filter((x) => x && x.d);
+    if (ds.length) weeks.push({ n: Number(w.week) || 0, a: ds[0].d, b: ds[ds.length - 1].d });
+  }));
+  const today = ymd(today0());
+  let cur = weeks[weeks.length - 1] || null;
+  for (let i = 0; i < weeks.length; i++) {
+    if (weeks[i].a <= today && today <= weeks[i].b) { cur = weeks[i]; break; }
+  }
+  $('calWeek').textContent = cur ? '第 ' + cur.n + ' 周' : '—';
+  $('calRange').textContent = cur ? xlMd(cur.a) + ' – ' + xlMd(cur.b) : '';
+  $('calFill').style.width = (cur && weeks.length
+    ? Math.min(100, Math.round((cur.n / weeks.length) * 100)) : 0) + '%';
+  let off = false;
+  (XL.months || []).forEach((mb) => (mb.weeks || []).forEach((w) => (w.days || []).forEach((d) => {
+    if (d && d.rest && d.d === today) off = true;
+  })));
+  $('calFind').textContent = off ? '今天不上课' : '';
+}
+
 const CX_HOME = 'https://mooc2-ans.chaoxing.com/mooc2-ans/visit/interaction';
 
 const CAMPUS = {
