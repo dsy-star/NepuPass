@@ -1835,6 +1835,18 @@ body::after {
 }
 .rmseg-b.on { background: var(--card); color: var(--text); }
 .rmseg-b:active { opacity: .7; }
+
+.calimgw {
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--card);
+}
+
+.calimg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
 /* 官方成绩单那颗按钮（2026-12-05）。 */
 .grtr { padding: 14px 2px 4px; }
 .grtr .tip { margin: 8px 0 0; }

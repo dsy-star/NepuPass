@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 2;
+const APP_BETA_SEQ = 3;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -7239,6 +7239,7 @@ const ROOM = {
   optsErr: '',
   optsLoading: false,
   filterOpen: false,
+  auth: false,       // 上次查失败是登录态问题（决定要不要露「重新登录教务」）
   res: null,         // 最近一次成功的结果
   err: '',           // 最近一次失败的原话
   loading: false,
@@ -7538,6 +7539,8 @@ function renderRoomResult() {
   $('rmLoading').hidden = !ROOM.loading;
   $('rmErrCard').hidden = !ROOM.err;
   if (ROOM.err) $('rmErrText').textContent = ROOM.err;
+  const re = $('rmRelogin');
+  if (re) re.hidden = !ROOM.auth;
 
   const r = (!ROOM.err && ROOM.res) || null;
   $('rmResult').hidden = !r;
@@ -7593,7 +7596,8 @@ function roomVisibleList(r) {
 }
 
 function renderRooms() {
-  const bound = !!(DATA && DATA.profile && DATA.profile.studentId);
+  const bound = !!(DATA && (DATA.source === 'nepu'
+    || (DATA.profile && DATA.profile.studentId)));
   $('rmEmpty').hidden = bound;
   const seg = $('rmSeg');
   if (seg) seg.hidden = !bound;
@@ -7941,6 +7945,7 @@ async function queryRooms() {
     if (tok !== ROOM.tok) return;
     ROOM.res = null;
     ROOM.err = e.message || envText('连不上电脑上的服务', '连不上教务系统，请检查网络后重试');
+    ROOM.auth = /auth|login|session/i.test((e && e.kind) || '');
   } finally {
     if (tok === ROOM.tok) {
       ROOM.loading = false;
@@ -8416,59 +8421,6 @@ function openTranscriptSheet() {
   $('sheetMask').hidden = false;
 }
 
-/* ---------------- 教学校历（2026-12-05） ----------------
- *
- * 数据是 /new/xlxx/data 的 JSON，一行一周、一天一格。
- * 🔴 只有这里能拿到「哪天真的算休息」——按周次推算只知道「第几周」，
- *    不知道国庆那三天、运动会那半天。所以宁可多一次请求，也不要自己算。
- */
-const XL = { terms: null, term: '', months: null, loading: false, err: '', tok: 0 };
-
-function xlMonText(m) {
-  const s = String(m || '');
-  const p = s.split('-');
-  return p.length === 2 ? (p[0] + ' 年 ' + Number(p[1]) + ' 月') : s;
-}
-
-function xlMd(d) {
-  const p = String(d || '').split('-');
-  return p.length === 3 ? (p[1] + '-' + p[2]) : String(d || '');
-}
-
-function xlBodyHtml() {
-  if (XL.loading) return '<p class="tip note">正在读教学校历…</p>';
-  if (XL.err) {
-    return '<p class="tip note bad">' + esc(XL.err) + '</p>' +
-      '<div class="sheetbtns"><button class="btn" id="xlRetry" type="button">重试</button></div>';
-  }
-  if (!XL.months || !XL.months.length) return '<p class="tip note">教务这个学期还没排校历。</p>';
-  let html = '';
-  XL.months.forEach((mb) => {
-    const weeks = (mb && mb.weeks) || [];
-    if (!weeks.length) return;
-    html += '<div class="xlmon">' + esc(xlMonText(mb.month)) + '</div>';
-    weeks.forEach((w) => {
-      const days = (w && w.days) || [];
-      if (!days.length) return;
-      const first = days[0].d;
-      const last = days[days.length - 1].d;
-      const rest = days.filter((d) => d.rest);
-      html += '<div class="xlrow">' +
-        '<b>第 ' + esc(w.week) + ' 周</b>' +
-        '<span>' + esc(xlMd(first)) + ' ~ ' + esc(xlMd(last)) + '</span>' +
-        (rest.length ? '<em>休 ' + rest.length + ' 天</em>' : '') +
-        '</div>';
-      if (rest.length) {
-        html += '<div class="xlrest">不上课：' +
-          rest.map((d) => esc(xlMd(d.d))).join('、') +
-          (rest.length && rest.some((d) => d.note) ? '（' + esc((rest.find((d) => d.note) || {}).note) + '）' : '') +
-          '</div>';
-      }
-    });
-  });
-  return html || '<p class="tip note">教务这个学期还没排校历。</p>';
-}
-
 function timeAgo(ts) {  const d = Math.floor(Date.now() / 1000) - ts;
   if (d < 60) return '刚刚同步';
   if (d < 3600) return Math.floor(d / 60) + ' 分钟前同步';
@@ -8609,7 +8561,6 @@ $('rowProfile').addEventListener('click', openProfileSheet);
    🔴 0.35.0：同源的「找空教室」删掉了。空教室在课表页顶部已经有一个带字
       的按钮，两处都能进只会让人猜「这是不是同一个地方」。 */
 $('rowCalendar').addEventListener('click', () => switchTab('calendar'));
-$('cpRooms').addEventListener('click', () => switchTab('rooms'));
 $('cpTranscript').addEventListener('click', () => openTranscriptSheet());
 // 「作业进日历」（0.52.3 v6）：从「学习」页搬过来，见 index.html 那段说明。
 // 🔴 一个 id 一处监听。以前这条挂在「我的」那一行（#rowIcs）上，
@@ -13251,6 +13202,7 @@ $('rmRefresh').addEventListener('click', () => {
   queryRooms();
 });
 $('rmRetry').addEventListener('click', () => queryRooms());
+$('rmRelogin').addEventListener('click', () => doNepuLogin());
 if ($('qxGo')) $('qxGo').addEventListener('click', () => queryQxkb());
 if ($('qxRetry')) $('qxRetry').addEventListener('click', () => queryQxkb());
 if ($('qxBldRow')) $('qxBldRow').addEventListener('click', () => qxPickBuilding());
@@ -13950,12 +13902,14 @@ $('cpMoreToggle').addEventListener('click', () => { switchTab('services'); });
 $('svBack').addEventListener('click', () => { switchTab('wiki'); });
 $('cpOpenPortal').addEventListener('click', () => {
   const url = 'https://portal.nepu.edu.cn/#/index4';
+  if (NATIVE && window.NativeApi && typeof NativeApi.openWeb === 'function') {
+    if (NativeApi.openWeb(url, '校园服务') === '') return;
+  }
   if (window.Android && typeof Android.openPortal === 'function') {
-    const result = Android.openPortal();
-    if (result !== 'ok') toast('暂时打不开学校门户');
+    Android.openPortal();
     return;
   }
-  window.open(url, '_blank', 'noopener');
+  if (!openExternal(url)) toast('暂时打不开学校门户');
 });
 
 /* ---------------- 要去微信里办（2026-11-16） ----------------
@@ -19453,84 +19407,27 @@ function calCurrent(today) {
   return { term: lastTerm, st: calState(lastTerm, today) };
 }
 
-function nepuHasXlxx() {
-  return NATIVE && window.NativeApi && DATA && DATA.source === 'nepu'
-    && window.AndroidNepu && typeof window.AndroidNepu.xlxx === 'function';
-}
-
 function renderCalendar() {
-  const lab = $('calLab');
   const body = $('calBody');
-  if (!nepuHasXlxx()) {
-    lab.textContent = '教学校历';
-    $('calWeek').textContent = '—';
-    $('calRange').textContent = '';
-    $('calFill').style.width = '0%';
-    $('calFind').textContent = '';
-    body.innerHTML = '<div class="card"><p class="tip note">登录东油教务后才能读教学校历。</p></div>';
-    return;
-  }
-  lab.textContent = '教学校历';
-  const tok = ++XL.tok;
-  XL.loading = true;
-  XL.err = '';
-  if (!XL.months) body.innerHTML = xlBodyHtml();
-  loadXlxx(tok);
-}
-
-async function loadXlxx(tok) {
-  try {
-    if (!XL.term || !XL.months) {
-      const t = await nepuBridgeCall('xlxxTerms');
-      if (tok !== XL.tok) return;
-      XL.terms = t.terms || [];
-      if (!XL.term) XL.term = t.current || ((XL.terms[0] || {}).id) || '';
-      const hit = XL.terms.filter((x) => x.id === XL.term)[0];
-      if (hit && hit.name) $('calLab').textContent = '教学校历 · ' + hit.name;
-    }
-    const r = await nepuBridgeCall('xlxx', XL.term);
-    if (tok !== XL.tok) return;
-    XL.months = r.months || [];
-    XL.loading = false;
-  } catch (e) {
-    if (tok !== XL.tok) return;
-    XL.loading = false;
-    XL.err = (e && e.message) || '没读到教学校历';
-  }
-  paintXlxx();
-}
-
-function paintXlxx() {
-  const body = $('calBody');
-  body.innerHTML = xlBodyHtml();
-  const retry = $('xlRetry');
-  if (retry) {
-    retry.addEventListener('click', () => {
-      XL.months = null;
-      XL.loading = false;
-      XL.err = '';
-      renderCalendar();
-    });
-  }
-  const weeks = [];
-  (XL.months || []).forEach((mb) => (mb.weeks || []).forEach((w) => {
-    const ds = (w.days || []).filter((x) => x && x.d);
-    if (ds.length) weeks.push({ n: Number(w.week) || 0, a: ds[0].d, b: ds[ds.length - 1].d });
-  }));
-  const today = ymd(today0());
-  let cur = weeks[weeks.length - 1] || null;
-  for (let i = 0; i < weeks.length; i++) {
-    if (weeks[i].a <= today && today <= weeks[i].b) { cur = weeks[i]; break; }
-  }
-  $('calWeek').textContent = cur ? '第 ' + cur.n + ' 周' : '—';
-  $('calRange').textContent = cur ? xlMd(cur.a) + ' – ' + xlMd(cur.b) : '';
-  $('calFill').style.width = (cur && weeks.length
-    ? Math.min(100, Math.round((cur.n / weeks.length) * 100)) : 0) + '%';
-  let off = false;
-  (XL.months || []).forEach((mb) => (mb.weeks || []).forEach((w) => (w.days || []).forEach((d) => {
-    if (d && d.rest && d.d === today) off = true;
-  })));
-  $('calFind').textContent = off ? '今天不上课' : '';
+  const hero = $('calHero');
+  if (hero) hero.hidden = true;
+  $('calLab').textContent = '教学校历';
+  body.innerHTML = '<div class="calimgw"><img class="calimg" alt="教学校历"></div>' +
+    '<p class="tip note" id="calImgTip" hidden>校历图片还没放进来。</p>';
+  const img = body.querySelector('.calimg');
+  const tip = $('calImgTip');
+  img.addEventListener('load', () => { tip.hidden = true; });
+  img.addEventListener('error', () => {
+    tip.hidden = false;
+    img.parentNode.hidden = true;
+  });
+  img.addEventListener('click', () => {
+    const big = img.dataset.big === '1';
+    img.dataset.big = big ? '' : '1';
+    img.parentNode.style.overflow = big ? 'hidden' : 'auto';
+    img.style.width = big ? '100%' : '200%';
+  });
+  img.src = 'xiaoli.png';
 }
 
 const CX_HOME = 'https://mooc2-ans.chaoxing.com/mooc2-ans/visit/interaction';
@@ -21932,7 +21829,7 @@ function renderServices() {
 function renderCampus() {
   const box = $('cpMoreBox');
   if (box) box.hidden = false;
-  if ($('cpNote')) $('cpNote').textContent = '办事服务目录已在学校门户验证；应用内目录读取待接入。';
+  if ($('cpNote')) $('cpNote').textContent = '在应用内打开，登录一次就能用办事服务。';
 }
 
 /** 取校园页数据。

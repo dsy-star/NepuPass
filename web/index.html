@@ -342,7 +342,7 @@
       <div id="calBody"></div>
 
       <p class="calnote">
-        休息日以学校教务系统的校历为准。
+        学校发布的校历图，点开可放大。
       </p>
 
       <!-- 「作业进日历」（0.52.3 v6）：从「学习」页列表底下搬来的。
@@ -426,6 +426,7 @@
                失败卡里 —— 灰度几乎一样，看着像「不可点」。失败的时候它是这一页
                **唯一**的动作，按主按钮画。 -->
           <button class="btn primary block" id="rmRetry">再试一次</button>
+          <button class="btn block" id="rmRelogin" hidden>重新登录教务</button>
         </div>
 
         <div class="empty rmfirst" id="rmFirst" hidden>
@@ -1177,7 +1178,7 @@
       <div id="cpMoreBox" hidden>
         <div class="card cp-card">
           <h2>东北石油大学服务门户</h2>
-          <p class="sub" id="cpNote">已验证学校门户提供办事服务目录；本地目录读取待接入。</p>
+          <p class="sub" id="cpNote">在应用内打开，登录一次就能用办事服务。</p>
           <button class="btn primary block" id="cpOpenPortal">打开学校门户</button>
         </div>
         <div class="card cp-card">
@@ -1654,7 +1655,6 @@
   <section class="page" id="page-wiki" hidden>
     <header class="pagehead"><h1>校园</h1></header>
     <div class="scroll" id="wikiList">
-      <div class="card"><h2 class="campus-status">校园内容接入中</h2></div>
       <div class="card campus-links">
         <button class="row tap" id="ntEnter">
           <span class="k">校园公告</span>
@@ -1667,13 +1667,6 @@
           <span class="k">校园服务</span>
           <span class="rowend">
             <span class="v muted">东油适配中</span>
-            <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-          </span>
-        </button>
-        <button class="row tap" id="cpRooms">
-          <span class="k">空闲教室</span>
-          <span class="rowend">
-            <span class="v muted">按周次和节次查</span>
             <svg class="rowico" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
           </span>
         </button>
