@@ -1,0 +1,15 @@
+{
+  "name": "东油通",
+  "version": "0.4.2",
+  "code": 4020,
+  "size": 1457190,
+  "sha256": "0fa40c1dfd2259836f13dd7f3a105ffa0680dc8c911a1ff2faaae419cc02e426",
+  "apk_cn": "https://ghproxy.net/https://github.com/dsy-star/NepuPass/releases/download/v0.4.2/dongyoutong-0.4.2.apk",
+  "apk": "https://dsy-star.github.io/NepuPass/dongyoutong-0.4.2.apk",
+  "page": "https://dsy-star.github.io/NepuPass/",
+  "notes": [
+    "新增「取快递」：驿站、快递柜、菜鸟、拼多多发来的短信和微信推送里的取件码会自动收进 App，一屏看码和柜口号",
+    "外观多了两套界面风格：「沉浸光感」和「液态玻璃」，在「我的 → 外观 → 界面风格」里选，默认还是极简",
+    "修好了一些已知问题"
+  ]
+}
