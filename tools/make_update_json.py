@@ -47,10 +47,23 @@ DIST = ROOT / "android" / "dist"
 # 发布地址。仓库换了就改这两行（web/app.js 的 UPD_STABLE 也要跟着改）。
 PAGES_BASE = "https://dsy-star.github.io/NepuPass"
 REPO_URL = "https://github.com/dsy-star/NepuPass"
-# 2026-11-25：jsDelivr 的 @gh-pages 分支地址对大文件会 301 到 raw.githubusercontent，
-# 那条域名在校园网/移动网基本连不上；实测 ghproxy 反代 Release 资产是通的，
-# 字节也一致（App 侧还会再核 SHA-256），所以「国内线路」改成它。
-MIRROR_PREFIX = "https://ghproxy.net/"
+# 🔴 国内线路 = CNB 制品库（腾讯云）。选它是因为国内直连、不用备案、
+#    公开制品库匿名就能下（`公开制品库制品 拉取 任何人都可以拉取，无需登录鉴权`）。
+#    ⚠️ Maven 制品库**归属组织**，不在代码仓库的「制品」页里 —— 那里只有
+#       Docker/Helm/OCI（它们归属代码仓库）。建库去「头像 → 我的制品库」
+#       或制品页面右上角的「+」，建好之后这里才填得出地址。
+#    地址形态：
+#      https://maven.cnb.cool/<owner>/<pkg>/-/packages/<group>/<artifact>/<版本>/<文件名>
+#    owner = 账号/组织名；pkg = 组织级 Maven 制品库名；group/artifact = Maven 坐标，
+#    只决定路径长短。测试版用 <版本>-v<序号> 当版本目录，跟正式版天然分开。
+#    🔴 这个地址必须稳定：制品库按路径存文件，不是签名链接 —— 航院通 0.27.0
+#       那个包挂了一年多，2026-12-06 实测还是 200。
+CNB_OWNER = "aduyyds"
+CNB_PKG = "apk"
+CNB_GROUP = "app"
+CNB_ARTIFACT = "dongyoutong"
+CNB_BASE = "https://maven.cnb.cool/%s/%s/-/packages/%s/%s" % (
+    CNB_OWNER, CNB_PKG, CNB_GROUP, CNB_ARTIFACT)
 
 
 def die(msg):
@@ -143,6 +156,17 @@ def label_of(version, seq):
 
 
 
+def cnb_ver_of(version, seq):
+    """制品库里的「版本」目录名。测试版带 -v<序号>，和正式版各占一格。"""
+    return "%s-v%d" % (version, seq) if seq else version
+
+
+def cnb_url_of(version, seq):
+    """国内线路的完整下载地址。tools/push_cnb.py 和 main() 都走这里 ——
+    上传和清单写同一个字符串，否则传上去的文件和用户下的地址对不上。"""
+    return "%s/%s/%s" % (CNB_BASE, cnb_ver_of(version, seq), apk_name(version, seq))
+
+
 def read_notes(version):
     """RELEASE-NOTES.md 里 `## <version>` 下面以「- 」开头的行。
 
@@ -231,12 +255,17 @@ def main():
     version, code, channel, seq = read_version()
     api = read_api()
     name = apk_name(version, seq)
+    cnb_url = cnb_url_of(version, seq)
     apk = Path(args.apk) if args.apk else DIST / name
     if not apk.is_file():
         die("找不到安装包 %s —— 先跑 `py android/build_apk.py`，或用 --apk 指过去" % apk)
     size, sha = apk_info(apk)
     notes = read_notes(version)
     tag = tag_of(version, seq)
+
+    if CNB_OWNER == "CHANGE_ME":
+        print("[warn] tools/make_update_json.py 的 CNB_OWNER 还是 CHANGE_ME："
+              "清单里的国内线路会指向一个不存在的地址。", file=sys.stderr)
 
     # 🔴 测试版写进 --out 下面的 beta/ 子目录，不跟正式清单抢同一个 version.json。
     #    两份清单必须永远并存：正式版用户读根目录那份，测试版用户读 beta/ 那份。
@@ -267,8 +296,8 @@ def main():
         "size": size,
         "sha256": sha,
         # 🔴 两个入口指向同一个文件。cn 那条排在前面（web/app.js 的 UPD_LINES
-        #    默认选 'cn'），因为校网里反代 GitHub 比 Pages 稳。
-        "apk_cn": "%s%s/releases/download/%s/%s" % (MIRROR_PREFIX, REPO_URL, tag, name),
+        #    默认选 'cn'），因为校网直连 CNB 比连 GitHub 稳得多。
+        "apk_cn": cnb_url,
         "apk": "%s/%s" % (base, name),
         "page": base + "/",
         "notes": notes,
@@ -312,6 +341,7 @@ def main():
     #    反斜杠被吃掉，变成 `pubbeta` —— 下一步 `cp -r "$OUT"/.` 就报
     #    "cannot stat 'pubbeta/.'"。KEY=VALUE 这一组是给 shell 吃的，只能是正斜杠。
     print("OUT=%s" % out.as_posix())
+    print("CNB_URL=%s" % cnb_url)
     print("NOTES=%s" % (out / "notes.md").as_posix())
 
 if __name__ == "__main__":

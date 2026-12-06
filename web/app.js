@@ -99,8 +99,8 @@ const DAY_CN = ['一', '二', '三', '四', '五', '六', '日'];
    这种没法解释的事。现在 build_apk.py 从这里读，更新清单里的
    version/code 也由 tools/make_update_json.py 从这里读。
    code 是整数，只增不减：比版本号字符串靠谱（"0.10.0" < "0.9.0" 是字符串比较的经典坑）。 */
-const APP_VERSION = '0.5.0';
-const APP_CODE = 5000;
+const APP_VERSION = '0.5.1';
+const APP_CODE = 5010;
 
 /* 功能说明书的地址（2026-11-15）。
  *
@@ -14891,16 +14891,20 @@ function nativeUpd() {
 
 /* ---- 下载线路（0.37.0）
  *
- * 两条线路对**系统下载器**的友好程度不一样，这是本轮排查的结论：
+ * 两条线路存的是**同一个 APK**，只是入口不同：
  *
- *   · 主站（Cloudflare Worker）回 `Content-Length: 559060` —— 下载器知道
- *     总大小，进度条能一格一格走。
- *   · CNB 制品库是**分块传输**：没有 `Content-Length`，也不支持断点
- *     （实测 `Range: bytes=0-99` 回的是 200 整包，不是 206）。
- *     这种响应在部分国产 ROM 上会让系统下载器一直停在 0%，用户看到的就是
- *     「进度卡住」—— 而它其实不是慢，是**读不到任何进度**。
+ *   · 主站 = GitHub Pages（`info.apk`）。带 `Content-Length`，进度条能走百分比。
+ *   · 国内线路 = CNB 制品库（`info.apk_cn`）。2026-12-06 换成它 —— 之前是
+ *     ghproxy 反代 Release 资产，那批反代全挂了（实测 8 个域名 15 秒 0 字节），
+ *     于是「国内线路」形同虚设，每次都白等 8 秒再降级。
  *
- * CNB 在国内快得多，所以默认仍然先走它（用户 2026-11-01 明确要求）；
+ * CNB 是**分块传输**：没有 `Content-Length`，也不支持断点（实测
+ * `Range: bytes=0-99` 回的是 200 整包，不是 206）。所以它只能单连接拉到底，
+ * 进度条走不确定态 —— 这已经被 `updPaint` 的 `.indet` 分支和「已下载 X」
+ * 吃掉了，不是问题；要记住的是**别指望在它上面做断点续传或分块并发**。
+ * 另外它有限流（响应头 `X-Ratelimit-Limit: 200`），所以别做高频测速。
+ *
+ * 默认仍然先走国内线路（用户 2026-11-01 明确要求：校网连 GitHub 时通时断）；
  * 但「先走」不等于「只能走」：8 秒没字节就换下一条，弹层里也能手动换。
  * 记住用户手动选的那条 —— 他按过一次「换线路」，下次不该再按第二次。
  */
@@ -19433,7 +19437,7 @@ function renderCalendar() {
     img.parentNode.style.overflow = big ? 'hidden' : 'auto';
     img.style.width = big ? '100%' : '200%';
   });
-  img.src = 'xiaoli.png';
+  img.src = 'xiaoli.webp';
 }
 
 const CX_HOME = 'https://mooc2-ans.chaoxing.com/mooc2-ans/visit/interaction';

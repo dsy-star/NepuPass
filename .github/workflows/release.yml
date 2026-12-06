@@ -143,8 +143,35 @@ jobs:
             echo "tag=$TAG"
             echo "label=$LABEL"
             echo "apk=$APK"
+            echo "cnb_url=$CNB_URL"
             echo "out=$OUT"
           } >> "$GITHUB_OUTPUT"
+
+      # 国内线路：把安装包推到 CNB 制品库（腾讯云）。
+      # 清单里的 apk_cn 已经按同一路径拼好了，这里是唯一真正写文件的地方 ——
+      # 传不上去就别往下发清单，否则用户拿到的是「国内线路指向 404」，
+      # 而 App 会先走国内线路白等 8 秒才降级。
+      - name: 上传到 CNB 国内线路
+        shell: bash
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          APK_FILE: ${{ steps.pub.outputs.apk }}
+          OUT: ${{ steps.pub.outputs.out }}
+          VERSION: ${{ steps.pub.outputs.version }}
+          SEQ: ${{ steps.pub.outputs.seq }}
+        run: |
+          set -euo pipefail
+          # 没配令牌就跳过：宁可国内线路暂时空着，也别让整次发版失败。
+          if [ -z "${CNB_TOKEN:-}" ]; then
+            echo "::warning::没配 CNB_TOKEN，这一版清单里的国内线路会指向一个不存在的文件"
+            echo "::warning::之后可以在本机跑 tools/push_cnb.py 补推，清单不用改"
+            exit 0
+          fi
+          # 上传逻辑全在 tools/push_cnb.py：先传 .pom 再传安装包，传完回读核 sha256。
+          # 🔴 为什么不在工作流里直接 curl：CNB 的 Maven 库要看到 pom 才算建了版本，
+          #    只传 apk 时服务端照样回 201 Created，文件却被丢掉，之后下载 404。
+          #    这个顺序锁在脚本里，两边只留一份实现。
+          python tools/push_cnb.py --apk "$OUT/$APK_FILE" --version "$VERSION" --seq "$SEQ"
 
       # gh-pages 上永远同时存在两套东西：根目录（正式版）+ beta/（测试版）。
       # 这一次只换自己那套，另一套原样搬过来。所以先把它取回来。

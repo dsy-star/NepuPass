@@ -235,16 +235,117 @@ cat pub/version.json
 ## 坑
 
 - **别把安装包直接放 Release 当主下载**：`github.com` 在国内时通时断。
-  现在 `apk` 走 Pages、`apk_cn` 走 ghproxy 反代同一份 Release 资产（字节一致、App 侧再核 SHA-256），
-  Release 原件对外仍可下，只是不当默认线路。
-- **国内线路默认选中**：`UPD_LINES` 里 `cn` 排前面，所以校网里默认走 ghproxy 那条。
-  jsDelivr 的 `@gh-pages` 分支地址对大文件会 301 到 `raw.githubusercontent`，那条在国内基本不通，
-  所以它只用来兜底清单，不再当安装包线路。
+  `apk` 走 Pages、`apk_cn` 走 CNB 制品库（同一份文件的两个入口，字节一致，App 侧再核 SHA-256）。
+  Release 里仍挂一份，那是留档，不是下载线路。
+- **国内线路默认选中**：`UPD_LINES` 里 `cn` 排前面，所以默认走 `apk_cn`。
+  2026-12-06 之前 `apk_cn` 指 ghproxy 反代 Release 资产，那批反代全挂了
+  （实测 8 个域名 15 秒 0 字节），表现就是「每次点下载都白等 8 秒才降级」。
 - **应用内下载已恢复**：从旧 worktree 找回 `UpdateDownloader.java` 和 `ApkProvider.java`，
   迁移到 `com.nepu.dongyoutong`，注册 `AndroidUpdate`，并把 `NativeApi.update` 接回
   `UpdApi`（此前此出口仍是返回 false 的占位对象）。APK 内直接下载到应用私有目录，
   显示进度、核对清单 SHA-256，然后通过 content URI 拉起系统安装器。
   Android 8.0+ 首次更新要打开「允许从此来源安装应用」，最终安装由用户在系统界面确认。
   网页版没有原生桥，保留系统浏览器下载的回退路径。
-- **CNB 还没接**：以后接上就在清单里多写一个 `apk_cn` 指向 CNB，
-  `web/app.js` 的线路表不用动（它读的就是 `apk_cn` 这个字段）。
+- **CNB 已接上**（2026-12-06）：`apk_cn` 现在指 CNB 制品库，不再指 ghproxy。
+  下面一节是配置和维护它需要知道的全部。
+
+## 国内线路（CNB 制品库）
+
+`tools/make_update_json.py` 顶部四个常量决定 `apk_cn` 指向哪里：
+
+```python
+CNB_OWNER    = "aduyyds"      # 账号 / 组织名
+CNB_PKG      = "apk"          # 组织级 Maven 制品库的名字
+CNB_GROUP    = "app"          # Maven groupId（只影响路径长短）
+CNB_ARTIFACT = "dongyoutong"  # Maven artifactId
+```
+
+拼出来的地址：
+
+```
+https://maven.cnb.cool/<owner>/<pkg>/-/packages/<group>/<artifact>/<版本>/<文件名>
+```
+
+**正式版和测试版连版本目录都不一样**：正式版是 `0.5.1`，测试版是 `0.5.1-v2`，
+所以两条通道各占一格，不可能互相覆盖。
+
+### 一次性准备（网页上点几下）
+
+> ⚠️ **在建库这件事上有一步很容易撞墙**：代码仓库的「制品」页里只有
+> Docker / Helm / OCI 三种。这不是漏做了 —— CNB 的层级是
+> 「组织」下面挂 npm / maven / pypi 等，`代码仓库` 下面才挂 docker / helm / oci
+> （见 [制品库介绍](https://docs.cnb.cool/zh/artifact/intro.html)）。
+> 所以 Maven 库要去**组织级**建，别在仓库页里找。
+
+1. 右上角头像 →「我的制品库」，或制品页右上角的「+」→ 新建，类型选 **Maven**，
+   名字填 `apk`（对上 `CNB_PKG`）。
+2. 进这个 Maven 制品库 →「制品库设置」→「策略管理」→ 选 **允许覆盖全部已有版本**。
+   不选的话同一路径第二次上传会 409，发版直接失败。
+3. 「制品库设置」→「基础设置」里确认地址是
+   `https://maven.cnb.cool/aduyyds/apk/-/packages/`。
+4. 头像 →「个人设置」→「访问令牌」→ 新建，「常见场景」选 **制品库**
+   （默认就带 `registry-package` 读写）。令牌可以只给这一个制品库，
+   也可以只给公开仓库/制品库。
+5. 把令牌存进 GitHub 仓库的 Secret：`CNB_TOKEN`；或者干脆不配，改成手工 `curl -T` 上传
+   （见下方「不配 Secret 也可以」）。
+
+### 发版时发生什么
+
+上传逻辑全在 `tools/push_cnb.py`，工作流只负责调用它：
+
+```bash
+python tools/push_cnb.py --apk "$OUT/$APK_FILE" --version "$VERSION" --seq "$SEQ"
+```
+
+它做三件事，顺序不能换：
+
+1. 先 `PUT` 一个 `<artifact>-<version>.pom`；
+2. 再 `PUT` 安装包；
+3. 把自己刚传的包下回来，比 sha256。
+
+> 🔴 **为什么必须先传 pom**：CNB 的 Maven 库要看到 pom 才算建了版本。
+> 只传 apk 时服务端照样回 `201 Created`，但文件会被丢掉，之后下载 404 ——
+> 2026-12-06 第一次接的时候就是这么被坑的：PUT 三次全是 201，包里 `count: 0`、
+> `last_pusher: unknown`，下载 `{"errcode":5,"errmsg":"proxy get not found"}`。
+> 补上 pom 之后 `count: 1`、`last_artifact_name: 0.5.0`，同一个地址立刻 200。
+> 这个顺序锁在脚本里，不要改成只传安装包。
+
+第 3 步不能省：CNB 是分块传输，长度和签名都靠不住，唯一能证明「传上去的还是
+那个包」的就是哈希。
+
+### 手工推（不配 Secret 也可以）
+
+不想要一个长期有效的令牌躺在 GitHub 上，就留空 `CNB_TOKEN` —— 这一步只
+`::warning::` 不失败，gh-pages 那份照常发布。然后在本机补一条命令：
+
+```bash
+set CNB_TOKEN=<你的令牌>          # cmd；bash 用 export
+py tools/push_cnb.py                             # 推 app.js 里的当前版本
+py tools/push_cnb.py --apk x.apk --version 0.5.0 --seq 6   # 补推某个测试版
+py tools/push_cnb.py --dry-run                   # 只算地址，不联网
+```
+
+`apk_cn` 是**静态路径**，谁在什么时候传上去都一样，清单不用跟着改。
+代价是每次发版多一条命令；好处是不用把令牌交给 GitHub。
+没传的时候 App 会先走国内线路空等 8 秒，再自动降级到主站。
+
+### 实测（2026-12-06，本机，3.06 MB 安装包）
+
+| 线路 | 结果 |
+| --- | --- |
+| CNB 制品库 | 200，首字节 0.44s，1.6 MB 包 1.98s（≈830 KB/s），`chunked`、无 `Content-Length` |
+| GitHub Pages | 200，首字节 1.09s，3.06 MB 包 3.34s（≈961 KB/s） |
+| `ghproxy.net` 等一批反代 | 全部 0 字节（这是换掉它们的原因） |
+
+CNB 的绝对值不比 Pages 快，它的价值是**不吃 GitHub 的路由**：
+校园网到 `github.io` 经常被墙或极慢，到 `cnb.cool`（腾讯云）稳定。
+
+### 技术边界（实测，2026-12-06）
+
+- **不支持 Range**：带 `Range: bytes=0-99` 请求回的仍是 `200` 整包，不是 `206`。
+  ⇒ 不能断点续传，也不能分块并发加速，只能单连接拉到底。
+- **没有 `Content-Length`**（`Transfer-Encoding: chunked`）：进度条只能显示
+  「已下载 X」。`UpdateDownloader.java` 的 `lenOf` 允许 -1、`updPaint` 有 `.indet`
+  不确定态分支，所以这不是问题。
+- **有限流**：响应头 `X-Ratelimit-Limit: 200`。别在客户端做高频测速。
+- 公开制品库匿名可下，客户端不需要任何凭据；只有上传要令牌。

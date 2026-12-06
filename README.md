@@ -134,6 +134,8 @@ py tools/check_release_tree.py
 
 仓库需要 `DONGYOU_KEYSTORE_B64`、`DONGYOU_KS_PASS` 两个 Secrets，可选 `DONGYOU_KEY_ALIAS`。**签名证书必须和已发布的一致**，换了签名用户就没法覆盖升级 —— 测试版和正式版共用同一把钥匙，否则测试版用户装不回正式版。
 
+国内线路走 CNB 制品库（腾讯云，匿名可下）。注意 **Maven 制品库归属「组织」，不在代码仓库的「制品」页里**（那里只有 Docker/Helm/OCI），建库去头像 → 「我的制品库」。地址由 `tools/make_update_json.py` 顶部的 `CNB_OWNER` / `CNB_PKG` / `CNB_GROUP` / `CNB_ARTIFACT` 决定，要和你建的那个库对得上。上传由 `tools/push_cnb.py` 负责（**先传 `.pom` 再传安装包**，只传 apk 时 CNB 也回 201 但文件会被丢掉）；它从环境变量 `CNB_TOKEN` 读令牌，发版时从 Secret 里拿。不配令牌也不影响发版，只是国内线路会指向一个不存在的地址，App 8 秒后自己降级到主站 —— 之后本机 `py tools/push_cnb.py` 补推一次即可，清单不用改。
+
 完整流程、线路选择、注意事项见 [`docs/GITHUB-UPDATE.md`](docs/GITHUB-UPDATE.md)。
 
 ## 目录
