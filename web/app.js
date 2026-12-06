@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 5;
+const APP_BETA_SEQ = 6;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -20187,77 +20187,78 @@ function washPaintGoods() {
   }
   // 选中态跟着 pick 走；扫了另一台机器后 pick 是上一台的 skuId，这里归零重选。
   if (WASH_UI.pick != null && !arr.some((k) => k.skuId === WASH_UI.pick)) WASH_UI.pick = null;
+  const timed = washKind() === 'blower' && arr.some((k) => washDurationOptions(k).length);
+  list.classList.toggle('wash-device-list', timed);
+  if (timed && WASH_UI.pick == null) {
+    WASH_UI.pick = arr[0].skuId;
+    WASH_UI.num = washNumClamp(arr[0], arr[0].countDef);
+  }
   list.innerHTML = arr.map((k) => (
     '<button type="button" class="wtbill wtbill-pick' + (k.skuId === WASH_UI.pick ? ' on' : '') + '"' +
       ' data-sku="' + esc(String(k.skuId == null ? '' : k.skuId)) + '"' +
       ' aria-pressed="' + (k.skuId === WASH_UI.pick ? 'true' : 'false') + '">' +
       '<span class="wtbill-main">' +
         '<span class="wtbill-t1">' + esc(k.name || '套餐') + '</span>' +
-        '<span class="wtbill-t2">' + esc(k.feature || k.unit || '') + '</span>' +
+        (timed ? '' : '<span class="wtbill-t2">' + esc(k.feature || k.unit || '') + '</span>') +
       '</span>' +
-      '<span class="wtbill-money">' + esc(washMoney(k.price)) + '</span>' +
+      (timed ? '' : '<span class="wtbill-money">' + esc(washMoney(k.price)) + '</span>') +
     '</button>'
   )).join('');
   list.querySelectorAll('button[data-sku]').forEach((b) => {
     b.addEventListener('click', () => washPickSku(Number(b.dataset.sku)));
   });
+  washPaintNum();
   if (go) {
     const k = washCurSku();
     go.hidden = !k;
     if (k) go.textContent = '去支付 ' + washMoney(washSkuTotal(k, WASH_UI.num));
   }
-  washPaintNum();
 }
 
-/** 按份数计费那套的「份数」控件（吹风机才有）。
- *
- *  官方 H5 是一根滑杆（`pages_blower` 里的 `pulse-slider`），滑到几份就付几份的钱。
- *  我们在手机上做加减号更省地方，也不容易误滑到最大档。 */
+/** 时间档位只使用服务端价目表，不用单价外推优惠后的价格。 */
+function washDurationOptions(k) {
+  return ((k && k.priceTable) || []).filter((x) =>
+    Number.isFinite(x.count) && x.count > 0 && Number.isFinite(x.price) && x.price >= 0);
+}
+function washDurationLabel(k, n) {
+  const seconds = Number(k && (k.unitSeconds || k.unit));
+  if (seconds > 0 && Number.isFinite(seconds)) {
+    const minutes = Math.round(n * seconds / 60 * 100) / 100;
+    return minutes + ' 分钟';
+  }
+  return '时长档位 ' + n;
+}
 function washPaintNum() {
   const box = $('washNumBox');
   if (!box) return;
   const k = washCurSku();
-  const tb = (k && Array.isArray(k.priceTable)) ? k.priceTable : [];
-  if (!tb.length || tb.length === 1) { box.hidden = true; return; }
+  const options = washDurationOptions(k);
+  if (!options.length) { box.hidden = true; box.innerHTML = ''; return; }
   WASH_UI.num = washNumClamp(k, WASH_UI.num);
   box.hidden = false;
-  const v = $('washNumV');
-  if (v) v.textContent = WASH_UI.num + ' 份';
-  const t = $('washNumTotal');
-  if (t) t.textContent = '共 ' + washMoney(washSkuTotal(k, WASH_UI.num));
-  const mi = $('washNumMinus'), pl = $('washNumPlus');
-  if (mi) mi.disabled = WASH_UI.num <= (k.countMin || 1);
-  if (pl) pl.disabled = WASH_UI.num >= (k.countMax || WASH_UI.num);
+  box.innerHTML = '<p class="wash-duration-label">选择吹风时间</p><div class="wash-duration-list">' +
+    options.map((x) => '<button type="button" class="wash-duration' + (x.count === WASH_UI.num ? ' on' : '') +
+      '" data-duration="' + x.count + '" aria-pressed="' + (x.count === WASH_UI.num) + '">' +
+      '<span>' + esc(washDurationLabel(k, x.count)) + '</span><strong>' + esc(washMoney(x.price)) + '</strong></button>').join('') + '</div>';
+  box.querySelectorAll('[data-duration]').forEach((btn) => btn.addEventListener('click', () => {
+    if (WASH_UI.busy) return;
+    WASH_UI.num = Number(btn.dataset.duration);
+    washPaintGoods();
+  }));
 }
-
-/** 选中档位的总价。
- *
- *  固定套餐（洗衣机/烘干机）就是标价；按份数计费的按价目表查，
- *  价目表不连续时按「不超过它的最大一档」折单价。 */
 function washSkuTotal(k, n) {
   if (!k) return null;
-  const cnt = (typeof n === 'number' && n > 0) ? n : 1;
-  const tb = Array.isArray(k.priceTable) ? k.priceTable : [];
-  if (!tb.length) return washNum(k.price);
-  for (let i = 0; i < tb.length; i++) if (tb[i].count === cnt) return tb[i].price;
-  let best = tb[0];
-  for (let i = 0; i < tb.length; i++) if (tb[i].count <= cnt) best = tb[i];
-  if (!best || !best.count) return washNum(k.price);
-  return (best.price / best.count) * cnt;
+  const options = washDurationOptions(k);
+  if (!options.length) return washNum(k.price);
+  const chosen = options.find((x) => x.count === n);
+  return chosen ? chosen.price : null;
 }
-
-/** 把份数夹回这台机器允许的区间，并按步长对齐。 */
 function washNumClamp(k, n) {
-  if (!k) return 1;
-  const lo = (k.countMin && k.countMin > 0) ? k.countMin : 1;
-  const hi = (k.countMax && k.countMax >= lo) ? k.countMax : lo;
-  const step = (k.countStep && k.countStep > 0) ? k.countStep : 1;
-  let v = Number(n);
-  if (!isFinite(v) || v <= 0) v = (k.countDef && k.countDef > 0) ? k.countDef : lo;
-  v = Math.round(v / step) * step;
-  if (v < lo) v = lo;
-  if (v > hi) v = hi;
-  return v;
+  const options = washDurationOptions(k);
+  if (!options.length) return 1;
+  const chosen = options.find((x) => x.count === Number(n));
+  const def = options.find((x) => x.count === Number(k.countDef));
+  return (chosen || def || options[0]).count;
 }
 
 function washCurSku() {
@@ -21242,9 +21243,10 @@ async function washPay() {
 
   const nm = g.name || ('设备 ' + g.goodsId);
   const kind = washKind();
-  const byNum = (k.priceTable && k.priceTable.length > 1);
+  const byNum = washDurationOptions(k).length > 0;
+  if (byNum) WASH_UI.num = washNumClamp(k, WASH_UI.num);
   const total = washSkuTotal(k, WASH_UI.num);
-  const tail = (byNum ? (' · ' + WASH_UI.num + ' 份') : '') + ' ' + washMoney(total);
+  const tail = (byNum ? (' · ' + washDurationLabel(k, WASH_UI.num)) : '') + ' ' + washMoney(total);
   // 官方那一屏（洗衣机）：「请放入衣物，确认机门已关闭 / 支付成功后，将自动开始洗涤」。
   // 吹风机没有机门，也不叫「洗」—— 同一句话套上去就成了笑话（2026-12-06 真机）。
   const ok = kind === 'blower'
@@ -21353,18 +21355,7 @@ $('washOrderMore') && $('washOrderMore').addEventListener('click', () => {
   washLoadOrders(Math.floor(WASH_UI.orders.length / 40) + 1);
 });
 $('washPayBtn') && $('washPayBtn').addEventListener('click', () => { washPay(); });
-/* 份数的加减。按当前档位夹一次再对齐到 step，别让按钮把数量顶到区间外。 */
-function washNumStep(dir) {
-  const k = washCurSku();
-  if (!k) return;
-  const step = k.countStep > 0 ? k.countStep : 1;
-  const next = washNumClamp(k, (WASH_UI.num || k.countDef || 1) + dir * step);
-  if (next === WASH_UI.num) return;
-  WASH_UI.num = next;
-  washPaintGoods();
-}
-$('washNumMinus') && $('washNumMinus').addEventListener('click', () => { washNumStep(-1); });
-$('washNumPlus') && $('washNumPlus').addEventListener('click', () => { washNumStep(1); });
+
 
 /* 从支付宝回来：刷新一次订单和余额。
  * 🔴 只说「刷新了」，不说「付成功了」—— 用户很可能在支付宝里按了返回。

@@ -7404,6 +7404,8 @@
           feature: String(x.feature || ''),
           price: String(x.price == null ? '' : x.price),
           unit: String(x.unit || ''),
+          // 官方时间选择器：分钟 = 下单数量 × unit（秒）/ 60。
+          unitSeconds: wNum(String(x.unit == null ? '' : x.unit)),
           // 「按份数计费」那套；table 为空表示固定套餐。
           priceTable: table,
           countMin: (cMin != null && cMin > 0) ? cMin : (table.length ? table[0].count : 1),

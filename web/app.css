@@ -5173,6 +5173,17 @@ html.upd-lock, html.upd-lock body { overflow: hidden; }
 .wtbill-pick.on .wtbill-money { font-weight: 700; color: var(--accent); }
 .wtbill-pick:disabled { opacity: .5; cursor: default; }
 
+/* 吹风机：出口选择与时长选择分开；时长价格来自服务端。 */
+#page-campus .wash-device-list { display: flex; gap: 8px; margin-top: 12px; }
+#page-campus .wash-device-list .wtbill-pick { flex: 1; min-width: 0; min-height: 44px; padding: 10px; text-align: center; border: 1px solid var(--line); }
+#page-campus .wash-device-list .wtbill-pick.on { box-shadow: inset 0 0 0 1px var(--accent); }
+.wash-duration-label { margin: 16px 0 8px; color: var(--sub); font-size: 13px; }
+.wash-duration-list { display: flex; gap: 8px; flex-wrap: wrap; }
+.wash-duration { display: flex; align-items: center; justify-content: space-between; flex: 1 1 120px; gap: 12px; min-height: 52px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: transparent; color: inherit; font: inherit; cursor: pointer; font-variant-numeric: tabular-nums; }
+.wash-duration.on { background: var(--fill); border-color: var(--accent); }
+.wash-duration:active { transform: scale(.98); }
+.wash-duration strong { font-weight: 600; white-space: nowrap; }
+
 /* ---- 胖乖生活：按份数计费（吹风机，2026-12-06）
  * 官方那一屏是一根滑杆；这里换成「− 份 ＋」，手机上更好按，也不用做手势。
  * 只在 priceTable 有多档时出现 —— 洗衣机那种固定套餐看不到这块。 */
