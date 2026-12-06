@@ -5172,6 +5172,28 @@ html.upd-lock, html.upd-lock body { overflow: hidden; }
 .wtbill-pick.on .wtbill-t1 { font-weight: 600; color: var(--accent); }
 .wtbill-pick.on .wtbill-money { font-weight: 700; color: var(--accent); }
 .wtbill-pick:disabled { opacity: .5; cursor: default; }
+
+/* ---- 胖乖生活：按份数计费（吹风机，2026-12-06）
+ * 官方那一屏是一根滑杆；这里换成「− 份 ＋」，手机上更好按，也不用做手势。
+ * 只在 priceTable 有多档时出现 —— 洗衣机那种固定套餐看不到这块。 */
+.wtnum { display: flex; align-items: center; gap: 10px; margin: 2px 0 2px; padding: 4px 0; }
+.wtnum-b {
+  width: 34px; height: 34px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line-strong); border-radius: 50%;
+  background: transparent; color: inherit; cursor: pointer;
+  font-size: 18px; line-height: 1; font-family: inherit;
+}
+.wtnum-b:active { background: var(--line); }
+.wtnum-b:disabled { opacity: .35; cursor: default; }
+.wtnum-v {
+  min-width: 2.8em; text-align: center;
+  font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.wtnum-t {
+  margin-left: auto; font-size: 13px; color: var(--sub);
+  font-variant-numeric: tabular-nums;
+}
 #page-campus .wtmission-l { font-size: 11px; }
 
 /* 页脚那句边界说明：11px 一行就够，别让它自己占出一条缝 */

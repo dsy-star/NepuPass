@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 4;
+const APP_BETA_SEQ = 5;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -7838,7 +7838,12 @@ function roomOptName(kind, id) {
 /** 老后端（网页版）返回的是 {rooms:[{name,capacity,…}]}，新接口返回 {free:[名字]}。
  *  统一成后者，下面的画法只认一个形状。 */
 function roomNormalize(res) {
-  if (res && Array.isArray(res.free)) return res;
+  if (res && Array.isArray(res.free)) {
+    return { ok: true, free: res.free, truncated: !!res.truncated, empty: !!res.empty,
+      dateBegin: res.dateBegin || ROOM.date, periodBegin: res.periodBegin || ROOM.p1,
+      periodEnd: res.periodEnd || ROOM.p2,
+      buildingName: res.buildingName || '', typeName: res.typeName || '' };
+  }
   return {
     ok: true,
     free: ((res && res.rooms) || []).map((x) => x.name),
@@ -7911,7 +7916,7 @@ async function queryRooms() {
       const raw = await nepuBridgeCall('freeRooms',
         String(roomWeek(ROOM.date)), String(roomDow(ROOM.date)),
         String(ROOM.p1), String(ROOM.p2),
-        ROOM.buildingId, ROOM.campusId, ROOM.typeId);
+        ROOM.buildingId, ROOM.campusId, ROOM.typeId, ROOM.date);
       res = roomNormalize({
         free: raw.free || [],
         truncated: !!raw.truncated,
@@ -20051,9 +20056,11 @@ const WASH_UI = {
   shopList: [],             // [{ shop, shopId, coin, money, principal, present }]
   shopPrincipal: null,      // 小票本金合计
   shopPresent: null,        // 小票赠送合计
-  goods: null,              // 扫到的设备 { goodsId, name, orgName, payTypes, orgId }
+  goods: null,              // 扫到的设备 { goodsId, name, orgName, payTypes, orgId, categoryName }
   skus: [],
   pick: null,               // 选中的套餐 skuId（null = 没选）
+  num: 1,                   // 按份数计费的机器（吹风机）用户选了几份
+  cat: '',                  // 扫码回的类别名，如「吹风机」「洗衣机」；决定界面用词
   paying: '',               // 刚下单跳出去的订单号；回前台靠它决定要不要刷订单
   orders: [],
   orderAt: 0,
@@ -20197,8 +20204,60 @@ function washPaintGoods() {
   if (go) {
     const k = washCurSku();
     go.hidden = !k;
-    if (k) go.textContent = '去支付 ' + washMoney(k.price);
+    if (k) go.textContent = '去支付 ' + washMoney(washSkuTotal(k, WASH_UI.num));
   }
+  washPaintNum();
+}
+
+/** 按份数计费那套的「份数」控件（吹风机才有）。
+ *
+ *  官方 H5 是一根滑杆（`pages_blower` 里的 `pulse-slider`），滑到几份就付几份的钱。
+ *  我们在手机上做加减号更省地方，也不容易误滑到最大档。 */
+function washPaintNum() {
+  const box = $('washNumBox');
+  if (!box) return;
+  const k = washCurSku();
+  const tb = (k && Array.isArray(k.priceTable)) ? k.priceTable : [];
+  if (!tb.length || tb.length === 1) { box.hidden = true; return; }
+  WASH_UI.num = washNumClamp(k, WASH_UI.num);
+  box.hidden = false;
+  const v = $('washNumV');
+  if (v) v.textContent = WASH_UI.num + ' 份';
+  const t = $('washNumTotal');
+  if (t) t.textContent = '共 ' + washMoney(washSkuTotal(k, WASH_UI.num));
+  const mi = $('washNumMinus'), pl = $('washNumPlus');
+  if (mi) mi.disabled = WASH_UI.num <= (k.countMin || 1);
+  if (pl) pl.disabled = WASH_UI.num >= (k.countMax || WASH_UI.num);
+}
+
+/** 选中档位的总价。
+ *
+ *  固定套餐（洗衣机/烘干机）就是标价；按份数计费的按价目表查，
+ *  价目表不连续时按「不超过它的最大一档」折单价。 */
+function washSkuTotal(k, n) {
+  if (!k) return null;
+  const cnt = (typeof n === 'number' && n > 0) ? n : 1;
+  const tb = Array.isArray(k.priceTable) ? k.priceTable : [];
+  if (!tb.length) return washNum(k.price);
+  for (let i = 0; i < tb.length; i++) if (tb[i].count === cnt) return tb[i].price;
+  let best = tb[0];
+  for (let i = 0; i < tb.length; i++) if (tb[i].count <= cnt) best = tb[i];
+  if (!best || !best.count) return washNum(k.price);
+  return (best.price / best.count) * cnt;
+}
+
+/** 把份数夹回这台机器允许的区间，并按步长对齐。 */
+function washNumClamp(k, n) {
+  if (!k) return 1;
+  const lo = (k.countMin && k.countMin > 0) ? k.countMin : 1;
+  const hi = (k.countMax && k.countMax >= lo) ? k.countMax : lo;
+  const step = (k.countStep && k.countStep > 0) ? k.countStep : 1;
+  let v = Number(n);
+  if (!isFinite(v) || v <= 0) v = (k.countDef && k.countDef > 0) ? k.countDef : lo;
+  v = Math.round(v / step) * step;
+  if (v < lo) v = lo;
+  if (v > hi) v = hi;
+  return v;
 }
 
 function washCurSku() {
@@ -20209,7 +20268,14 @@ function washCurSku() {
 
 function washPickSku(skuId) {
   if (!skuId) return;
-  WASH_UI.pick = skuId;
+  if (WASH_UI.pick !== skuId) {
+    WASH_UI.pick = skuId;
+    // 换档位时份数回到这台机器的默认值，别把上一档选的 5 份带过来。
+    const k = washCurSku();
+    WASH_UI.num = washNumClamp(k, (k && k.countDef) ? k.countDef : 1);
+  } else {
+    WASH_UI.pick = skuId;
+  }
   washPaintGoods();
 }
 
@@ -20315,18 +20381,70 @@ function washRunOf(o) {
   if (!o) return null;
   if (o.status !== 2) return null;
   const start = washTime(o.createTime) || (o.at ? washTime(o.at) : 0);
-  let end = washTime(o.completeTime);
+  // `order/detail` 的预计完成时间有两种放法：洗衣机在顶层 `completeTime`，
+  // 吹风机这类按时长计费的塞在 `charge.completeTime`（H5 deviceStatus 页同理）。
+  let end = washTime(o.chargeTime || o.completeTime);
   if (!end && start && typeof o.minutes === 'number' && o.minutes > 0) {
     end = start + o.minutes * 60000;
   }
   if (!end) return null;
   return {
     orderId: o.id, orderNo: o.orderNo || '',
-    name: o.name || '洗衣机', shop: o.shop || '', fn: o.fn || '',
+    name: o.name || '设备', shop: o.shop || '', fn: o.fn || '',
     startAt: start, endAt: end, total: Math.max(1, end - start),
     status: o.status, done: Date.now() >= end,
+    cat: String(o.categoryName || ''),
+    typeName: String(o.typeName || ''),
+    machineType: (typeof o.machineType === 'number') ? o.machineType : null,
+    // 结束时间是服务端给的（detail）还是我们自己按分钟数估的。估的要用 detail 校正。
+    precise: !!washTime(o.chargeTime || o.completeTime),
   };
 }
+
+/** 这台机器是哪一类。界面用词全靠它 —— 吹风机没有「机门」，也不叫「洗」。 */
+function washKindOf(text) {
+  const s = String(text || '');
+  if (/吹风|[Bb]lower/.test(s)) return 'blower';
+  if (/烘干|[Dd]ryer/.test(s)) return 'dryer';
+  if (/洗鞋|[Ss]hoe/.test(s)) return 'shoe';
+  return 'washer';
+}
+
+/** 扫到的那台机器的类别（决定下单前的确认话术）。 */
+function washKind() {
+  const g = WASH_UI.goods || {};
+  return washKindOf(String(WASH_UI.cat || '') + ' ' + String(g.name || ''));
+}
+
+/** 「正在洗的那台」是哪一类。
+ *
+ *  订单列表不带类别，所以先看名字/功能名；都不像时看详情回的 machineType
+ *  （照 H5 deviceStatus 的映射：1 洗衣 / 2 烘干 / 3 洗鞋 / 4 使用中 / 5 充电）；
+ *  最后再看这台是不是刚扫过的那台 —— 是的话用扫描回的类别。
+ *  🔴 没这一步，吹风机那张卡会顶着「正在洗」三个字（2026-12-06 真机截图）。 */
+function washKindOfRun(run) {
+  if (!run) return 'washer';
+  const text = [run.cat, run.typeName, run.fn, run.name].join(' ');
+  const k = washKindOf(text);
+  if (k !== 'washer') return k;
+  const mt = run.machineType;
+  if (mt === 2) return 'dryer';
+  if (mt === 3) return 'shoe';
+  if (mt === 4) return 'blower';
+  const g = WASH_UI.goods;
+  if (WASH_UI.cat && g && g.name && run.name && String(g.name) === String(run.name)) {
+    return washKindOf(WASH_UI.cat);
+  }
+  return 'washer';
+}
+
+/** 「正在洗」那张卡在这个类别下该怎么说。 */
+const WASH_RUN_WORD = {
+  washer: { title: '正在洗', doing: '洗完了', ready: '已经结束，可以取衣服了。' },
+  dryer: { title: '正在烘', doing: '烘好了', ready: '已经结束，可以取衣服了。' },
+  shoe: { title: '正在洗鞋', doing: '洗好了', ready: '已经结束，可以取鞋了。' },
+  blower: { title: '正在用', doing: '用完了', ready: '时间到了，机器已经停了。' },
+};
 
 /** 从订单列表里挑出「正在洗的那一台」。
  *
@@ -20337,6 +20455,66 @@ function washPickRunning() {
   const arr = (WASH_UI.orders || []).map(washRunOf).filter(Boolean);
   arr.sort((a, b) => a.endAt - b.endAt);
   const run = arr.length ? arr[0] : null;
+  washSetRun(run);
+  // 订单列表里**没有** completeTime（那是 order/detail 才给的），吹风机连
+  // markMinutes 都可能是空的 —— 光靠列表算出来的结束时间会偏，或者干脆算不出。
+  if (run && !run.precise) { washRefineRun(run); return; }
+  if (run) return;
+  // 一笔都算不出来，但确实有一笔已支付的挂在那儿（吹风机就是这样）。
+  // 挑最近的那笔，用 detail 问服务端「到底还剩多久」。
+  const paid = (WASH_UI.orders || [])
+    .filter((o) => o && o.status === 2)
+    .sort((a, b) => (washTime(b.at) || 0) - (washTime(a.at) || 0));
+  if (!paid.length) return;
+  const o = paid[0];
+  washRefineRun({
+    orderId: o.id, orderNo: o.orderNo || '', name: o.name || '', shop: o.shop || '',
+    fn: o.fn || '', cat: String(o.categoryName || ''),
+  });
+}
+
+/** 用 `order/detail` 校正「还剩多久」。拿到就重排闹钟、重画。
+ *
+ *  也用于「列表里根本算不出结束时间」的情况：这时 `run` 只是个种子
+ *  （orderId/orderNo/name），真正的 endAt 全靠 detail 给。 */
+let washRefining = '';
+async function washRefineRun(run) {
+  if (!run || !run.orderNo) return;
+  if (washRefining === run.orderNo) return;   // 同一个单别并发问两遍
+  washRefining = run.orderNo;
+  let d = null;
+  try {
+    // orderId 这个参数官方两处传得不一样（一处传数字 id、一处传 orderNo），
+    // 先按数字 id 试，拿不到再按订单号试一次。
+    if (run.orderId != null) {
+      const a = await api('/api/wash/detail', { orderId: String(run.orderId) });
+      if (a && a.ok && a.order) d = a.order;
+    }
+    if (!d) {
+      const b = await api('/api/wash/detail', { orderId: run.orderNo });
+      if (b && b.ok && b.order) d = b.order;
+    }
+  } catch (e) { /* 校正失败就按列表算的那个继续走 */ }
+  if (washRefining === run.orderNo) washRefining = '';
+  if (!d) return;
+  // 期间可能已经换单/登出了，别把旧单的画回去。
+  if (WASH_UI.run && WASH_UI.run.orderNo && WASH_UI.run.orderNo !== run.orderNo) return;
+  const r2 = washRunOf({
+    id: d.id, orderNo: d.orderNo || run.orderNo, status: d.status,
+    categoryName: d.categoryName || run.cat,
+    typeName: d.typeName || run.typeName,
+    machineType: (typeof d.machineType === 'number') ? d.machineType : run.machineType,
+    name: d.name || run.name, shop: d.shop || run.shop, fn: d.fn || run.fn,
+    createTime: d.createTime || run.startAt, completeTime: d.completeTime,
+    chargeTime: d.chargeTime, minutes: d.minutes,
+  });
+  if (!r2) return;
+  r2.precise = true;
+  washSetRun(r2);
+}
+
+/** 把「正在洗的那台」落进状态：排/撤闹钟，然后重画。 */
+function washSetRun(run) {
   const key = run ? (run.orderNo + '|' + run.endAt) : '';
   if (key && key !== WASH_UI.runKey) {
     WASH_UI.runKey = key;
@@ -20381,11 +20559,15 @@ function washArmAlarm(run) {
   if (run.done) return;
   const at = run.endAt;
   if (!(at > Date.now() + 5000)) return;   // 不到 5 秒就要响的不排，没意义
+  const kind = washKindOfRun(run);
+  const W = WASH_RUN_WORD[kind] || WASH_RUN_WORD.washer;
+  const tail = kind === 'blower' ? '时间到了，机器已经停了。'
+    : (kind === 'shoe' ? '洗好了，记得去取鞋。' : '洗完了，记得去取。');
   try {
     const why = String(window.AndroidWash.set(JSON.stringify({
       at: at,
-      title: '衣服洗好了',
-      body: (run.shop ? run.shop + ' · ' : '') + run.name + ' 洗完了，记得去取。',
+      title: (run.name || '设备') + ' ' + W.doing,
+      body: (run.shop ? run.shop + ' · ' : '') + run.name + ' ' + tail,
       name: run.name,
       order: run.orderNo,
     })) || '');
@@ -20412,11 +20594,15 @@ function washPaintRun() {
     return;
   }
   card.hidden = false;
+  const kind = washKindOfRun(run);
+  const W = WASH_RUN_WORD[kind] || WASH_RUN_WORD.washer;
+  const ttl = $('washRunTitle');
+  if (ttl) ttl.textContent = W.title;
   const left = run.endAt - Date.now();
   const done = left <= 0;
   const nm = $('washRunName'), cnt = $('washRunCnt'), fill = $('washRunFill'), sub = $('washRunSub');
   if (nm) nm.textContent = (run.shop ? run.shop + ' · ' : '') + run.name;
-  if (cnt) cnt.textContent = done ? '洗好了' : washFmtLeft(left);
+  if (cnt) cnt.textContent = done ? W.doing : washFmtLeft(left);
   const pct = done ? 100 : Math.min(100, Math.max(0, ((run.total - left) / run.total) * 100));
   if (fill) fill.style.width = pct.toFixed(1) + '%';
   if (sub) {
@@ -20425,9 +20611,14 @@ function washPaintRun() {
       const p2 = (x) => (x < 10 ? '0' + x : String(x));
       return p2(d.getHours()) + ':' + p2(d.getMinutes());
     })();
-    sub.textContent = done
-      ? (run.fn ? run.fn + ' 已经结束，可以取衣服了。' : '已经结束，可以取衣服了。')
-      : ('预计 ' + endTxt + ' 洗完' + (run.fn ? ' · ' + run.fn : '') + '。到点会通知你。');
+    if (done) {
+      sub.textContent = (run.fn ? run.fn + '，' : '') + W.ready;
+    } else if (kind === 'blower') {
+      // 吹风机是「付了就能用，时间到自动停」，没有「洗完」这个概念。
+      sub.textContent = '预计 ' + endTxt + ' 结束' + (run.fn ? ' · ' + run.fn : '') + '。到点会通知你。';
+    } else {
+      sub.textContent = '预计 ' + endTxt + ' 洗完' + (run.fn ? ' · ' + run.fn : '') + '。到点会通知你。';
+    }
   }
   if (WASH_UI.runTimer) { clearInterval(WASH_UI.runTimer); WASH_UI.runTimer = 0; }
   if (done) return;
@@ -20990,6 +21181,7 @@ async function washScan(raw) {
   WASH_UI.goods = null;
   WASH_UI.skus = [];
   WASH_UI.pick = null;   // 上一台选的套餐不能跟着到新机器上
+  WASH_UI.num = 1;       // 份数同理
   try {
     const r = await api('/api/wash/scan', { raw: String(raw || '') });
     if (!r || !r.ok) {
@@ -21001,6 +21193,8 @@ async function washScan(raw) {
     const info = (g && g.ok && g.goods) ? g.goods : { goodsId: r.goodsId };
     // shopId 只有扫码那一步会给；问「开了哪些支付渠道」要用它。
     if (info.shopId == null && r.shopId != null) info.shopId = r.shopId;
+    // 类别名决定界面用词：吹风机没有「机门」，也不叫「正在洗」。
+    WASH_UI.cat = String((r && r.categoryName) || info.categoryName || info.categoryCode || '');
     WASH_UI.goods = info;
     let skus = [];
     try {
@@ -21009,6 +21203,9 @@ async function washScan(raw) {
     } catch (e) { /* 套餐读不到不影响认设备 */ }
     WASH_UI.skus = skus;
     washPaintGoods();
+    // 扫到的类别会改变「正在洗」那张卡的用词（吹风机不该写「正在洗」），
+    // 所以这里要顺带重画一次 —— 不然卡上还留着扫码前那套话。
+    washPaintRun();
     washScanTip('', false);
   } catch (e) {
     washScanTip('认不出来：' + ((e && e.message) || e), true);
@@ -21044,12 +21241,23 @@ async function washPay() {
   if (!g || !k) { washScanTip('先点一行选个套餐', false); return; }
 
   const nm = g.name || ('设备 ' + g.goodsId);
-  // 官方那一屏：「请放入衣物，确认机门已关闭 / 支付成功后，将自动开始洗涤」。
-  const ok = await askConfirm(
-    '衣物放好了吗？',
-    nm + ' · ' + (k.name || '套餐') + ' ' + washMoney(k.price) +
-      '。机门要关严；付成功后这台机器会直接开始，中途不好停。',
-    '门已关，去支付', false);
+  const kind = washKind();
+  const byNum = (k.priceTable && k.priceTable.length > 1);
+  const total = washSkuTotal(k, WASH_UI.num);
+  const tail = (byNum ? (' · ' + WASH_UI.num + ' 份') : '') + ' ' + washMoney(total);
+  // 官方那一屏（洗衣机）：「请放入衣物，确认机门已关闭 / 支付成功后，将自动开始洗涤」。
+  // 吹风机没有机门，也不叫「洗」—— 同一句话套上去就成了笑话（2026-12-06 真机）。
+  const ok = kind === 'blower'
+    ? await askConfirm(
+        '准备好了吗？',
+        nm + ' · ' + (k.name || '套餐') + tail +
+          '。付成功后这台机器会立刻开始吹，用完自己停，不用手动结束。',
+        '开始用', false)
+    : await askConfirm(
+        '衣物放好了吗？',
+        nm + ' · ' + (k.name || '套餐') + tail +
+          '。机门要关严；付成功后这台机器会直接开始，中途不好停。',
+        '门已关，去支付', false);
   if (!ok) return;
 
   WASH_UI.busy = true;
@@ -21061,7 +21269,8 @@ async function washPay() {
   if (btn) { btn.disabled = true; btn.textContent = '正在下单…'; }
   try {
     const t = await api('/api/wash/trade',
-                        { orgId: g.orgId, goodsId: g.goodsId, skuId: k.skuId });
+                        { orgId: g.orgId, goodsId: g.goodsId, skuId: k.skuId,
+                          num: byNum ? WASH_UI.num : 1 });
     if (!t || !t.ok) {
       if (t && t.kind === 'auth') { washExpire(); return; }
       washScanTip('下单没成：' + ((t && t.error) || '不知道哪里错了'), true);
@@ -21104,7 +21313,7 @@ async function washPay() {
     if (btn) {
       btn.disabled = false;
       const k2 = washCurSku();
-      btn.textContent = k2 ? ('去支付 ' + washMoney(k2.price)) : btnText;
+      btn.textContent = k2 ? ('去支付 ' + washMoney(washSkuTotal(k2, WASH_UI.num))) : btnText;
     }
   }
 }
@@ -21144,6 +21353,18 @@ $('washOrderMore') && $('washOrderMore').addEventListener('click', () => {
   washLoadOrders(Math.floor(WASH_UI.orders.length / 40) + 1);
 });
 $('washPayBtn') && $('washPayBtn').addEventListener('click', () => { washPay(); });
+/* 份数的加减。按当前档位夹一次再对齐到 step，别让按钮把数量顶到区间外。 */
+function washNumStep(dir) {
+  const k = washCurSku();
+  if (!k) return;
+  const step = k.countStep > 0 ? k.countStep : 1;
+  const next = washNumClamp(k, (WASH_UI.num || k.countDef || 1) + dir * step);
+  if (next === WASH_UI.num) return;
+  WASH_UI.num = next;
+  washPaintGoods();
+}
+$('washNumMinus') && $('washNumMinus').addEventListener('click', () => { washNumStep(-1); });
+$('washNumPlus') && $('washNumPlus').addEventListener('click', () => { washNumStep(1); });
 
 /* 从支付宝回来：刷新一次订单和余额。
  * 🔴 只说「刷新了」，不说「付成功了」—— 用户很可能在支付宝里按了返回。

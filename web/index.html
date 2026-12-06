@@ -1056,7 +1056,7 @@
                🔴 倒计时用的是订单详情里的 completeTime（服务端算好的），不是我们
                   拿「下单时间 + 分钟数」估的；估的那份只在服务端没给时才兜底。 -->
           <div class="card wtpad" id="washRunCard" hidden>
-            <div class="todohd"><span class="todotitle">正在洗</span></div>
+            <div class="todohd"><span class="todotitle" id="washRunTitle">正在洗</span></div>
             <div class="wtrun" id="washRun">
               <div class="wtrun-hd">
                 <span class="wtrun-name" id="washRunName">洗衣机</span>
@@ -1085,6 +1085,15 @@
                 </div>
               </div>
               <div id="washSkus"></div>
+              <!-- 吹风机这类是「按份数计费」：1 份 = 最短一次，加份数就是加时间，
+                   官方那一屏是滑杆。洗衣机/烘干机的套餐是固定价（priceTable 只一档），
+                   这块整块不出现，跟以前一样只选套餐。 -->
+              <div class="wtnum" id="washNumBox" hidden>
+                <button type="button" class="wtnum-b" id="washNumMinus" aria-label="少一份">−</button>
+                <span class="wtnum-v" id="washNumV">1 份</span>
+                <button type="button" class="wtnum-b" id="washNumPlus" aria-label="多一份">＋</button>
+                <span class="wtnum-t" id="washNumTotal"></span>
+              </div>
               <!-- 选了套餐才出现这颗主按钮。认出来之后上面的「扫一扫」会隐去，
                    一屏只留一个主按钮。 -->
               <button type="button" class="btn primary block" id="washPayBtn" hidden></button>

@@ -7352,6 +7352,24 @@
     },
 
     /** 套餐与价格。2026-12-02 起点一行就是选它去付（跳支付宝，不引 SDK）。 */
+    /** 一台机器的可选档位。
+     *
+     *  🔴 2026-12-06：洗衣机是「一个套餐一个价」（标准洗 ¥4 / 快速洗 ¥3），
+     *     但**吹风机不是** —— 它是「按份数计费」：单价 ¥0.17，你要用几份就付
+     *     几份的钱，官方那一屏就是一个滑杆（`pages/blower` 里叫 `pulse-slider`）。
+     *     这两套都在同一个接口里，靠 `extAttr` 区分：
+     *
+     *       extAttr = {
+     *         amount:   { acquiescence, min, max, step },   // 默认/最少/最多/步长（份）
+     *         perPrice: [ { time: 1, price: "0.17" }, { time: 2, price: "0.34" }, … ]
+     *       }
+     *
+     *     `perPrice` 是「份数 → 总价」的价目表（H5 里 `s.find(t=>t.time===e).price`），
+     *     有它就必须让用户选自份数，不能拿 `price` 当总价直接下单 —— 那会付成 1 份，
+     *     服务端还会因为不足起订份数回「下单异常」。
+     *
+     *  返回里 `priceTable` 为空 = 老式固定套餐，`count` 无意义。
+     */
     skus: async function (goodsId) {
       var st = washLoad();
       if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
@@ -7362,12 +7380,36 @@
       var out = [];
       for (var i = 0; i < arr.length; i++) {
         var x = arr[i] || {};
+        // extAttr 是**字符串**包着的 JSON，解析失败就当没有（老机器没这个字段）。
+        var ex = {};
+        try { ex = JSON.parse(String(x.extAttr || '')) || {}; } catch (e) { ex = {}; }
+        var amt = (ex.amount && typeof ex.amount === 'object') ? ex.amount : {};
+        var table = [];
+        if (Array.isArray(ex.perPrice)) {
+          for (var j = 0; j < ex.perPrice.length; j++) {
+            var p = ex.perPrice[j] || {};
+            var cnt = wNum(String(p.time == null ? '' : p.time));
+            var prc = wNum(String(p.price == null ? '' : p.price).replace(/,/g, ''));
+            if (cnt != null && prc != null) table.push({ count: cnt, price: prc });
+          }
+          table.sort(function (a, b) { return a.count - b.count; });
+        }
+        var cMin = wNum(String(amt.min == null ? '' : amt.min));
+        var cMax = wNum(String(amt.max == null ? '' : amt.max));
+        var cStep = wNum(String(amt.step == null ? '' : amt.step));
+        var cDef = wNum(String(amt.acquiescence == null ? '' : amt.acquiescence));
         out.push({
           skuId: intOrNull(x.skuId),
           name: String(x.name || ''),
           feature: String(x.feature || ''),
           price: String(x.price == null ? '' : x.price),
           unit: String(x.unit || ''),
+          // 「按份数计费」那套；table 为空表示固定套餐。
+          priceTable: table,
+          countMin: (cMin != null && cMin > 0) ? cMin : (table.length ? table[0].count : 1),
+          countMax: (cMax != null && cMax > 0) ? cMax : (table.length ? table[table.length - 1].count : 1),
+          countStep: (cStep != null && cStep > 0) ? cStep : 1,
+          countDef: (cDef != null && cDef > 0) ? cDef : (table.length ? table[0].count : 1),
         });
       }
       return out;
@@ -7409,18 +7451,22 @@
      *  （`CreateTradeResponse.kt`: `tradeType / tradeNo / orderId`，
      *   wash 的 pay() 用的是 `it.orderId`）。
      */
-    trade: async function (orgId, goodsId, skuId) {
+    trade: async function (orgId, goodsId, skuId, num) {
       var st = washLoad();
       if (!st) throw washErr('还没登录胖乖生活', 'auth', 2);
       var oid = intOrNull(orgId), gid = intOrNull(goodsId), sid = intOrNull(skuId);
       if (!gid || !sid) throw washErr('机器或套餐编号不对', 'input');
       if (!oid) throw washErr('这台机器没给商家编号，下不了单', 'biz');
+      // 份数：吹风机这类「按份计费」的机器必须如实报，报 1 会付成 1 份，
+      // 而且不足起订份数时服务端直接回「下单异常」（2026-12-06 真机）。
+      var n = intOrNull(num);
+      if (!n || n < 1) n = 1;
       var promotions = JSON.stringify([{
         assetId: '0', oldPromotionId: '3482', orgId: String(oid),
         promotionId: '0', promotionType: '4',
       }]);
       var items = JSON.stringify([{
-        amount: '1', goodsId: String(gid), num: '1', skuId: String(sid), soldType: '1',
+        amount: String(n), goodsId: String(gid), num: String(n), skuId: String(sid), soldType: '1',
       }]);
       var d = await washReq('trade/create',
                             { promotions: promotions, items: items }, st.token);
@@ -7569,6 +7615,11 @@
       if (!oid) throw washErr('没有订单号', 'input');
       var x = await washReq('order/detail', { orderId: oid }, st.token);
       if (!x || typeof x !== 'object') return null;
+      // 🔴 吹风机/充电这类「按时长计费」的单子，预计完成时间在 `charge` 里，
+      //    不在顶层 `completeTime`。H5 的 deviceStatus 页就是这么取的：
+      //      const e = t.charge; const a = e ? t.charge.completeTime : t.completeTime;
+      //    只读顶层会让吹风机永远算不出倒计时（2026-12-06 真机）。
+      var ch = (x.charge && typeof x.charge === 'object') ? x.charge : null;
       return {
         id: intOrNull(x.id),
         orderNo: String(x.orderNo || ''),
@@ -7576,9 +7627,15 @@
         name: String(x.machineName || ''),
         shop: String(x.shopName || ''),
         fn: String(x.machineFunctionName || ''),
+        machineType: intOrNull(x.machineType),
+        // 类别名。订单列表里没有，详情里有（"吹风机"/"洗衣机" 之类），
+        // 界面靠它决定用词；几个可能的字段名都试一遍，读不到就空着。
+        typeName: String(x.machineTypeName || x.categoryName || x.parentTypeName || ''),
         createTime: String(x.createTime || ''),
         completeTime: String(x.completeTime == null ? '' : x.completeTime),
         finishTime: String(x.finishTime == null ? '' : x.finishTime),
+        // charge 只在这类单子上才有，单独给一份，界面按它优先。
+        chargeTime: ch ? String(ch.completeTime == null ? '' : ch.completeTime) : '',
         minutes: intOrNull(x.markMinutes),
         money: String(x.payPrice == null ? '' : x.payPrice),
       };
@@ -7842,7 +7899,7 @@
           return { ok: true, total: wo.total, page: wo.page, items: wo.items };
         }
         if (path === '/api/wash/trade') {
-          var wtd = await WashApi.trade(body.orgId, body.goodsId, body.skuId);
+          var wtd = await WashApi.trade(body.orgId, body.goodsId, body.skuId, body.num);
           return { ok: true, orderNo: wtd.orderNo, tradeNo: wtd.tradeNo };
         }
         if (path === '/api/wash/prepay') {

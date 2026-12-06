@@ -174,13 +174,14 @@ public final class NepuBridge {
     @JavascriptInterface
     public void freeRooms(final int id, final String zc, final String xq,
                           final String p1, final String p2,
-                          final String jzwdm, final String xqdm, final String gnqdm) {
+                          final String jzwdm, final String xqdm, final String gnqdm,
+                          final String rq) {
         worker.execute(new Runnable() {
             @Override public void run() {
                 JSONObject result;
                 try {
                     result = freeRoomsNow(safe(zc), safe(xq), intOf(p1, 1), intOf(p2, 2),
-                            safe(jzwdm), safe(xqdm), safe(gnqdm));
+                            safe(jzwdm), safe(xqdm), safe(gnqdm), safe(rq));
                 } catch (SyncException e) {
                     result = failure(e.kind, e.getMessage());
                 } catch (java.net.SocketTimeoutException e) {
@@ -202,7 +203,11 @@ public final class NepuBridge {
                 try {
                     String f = safe(form);
                     if (f.isEmpty()) throw new SyncException("parse", "没有查询条件");
-                    if (!f.contains("xnxqdm=")) f = "xnxqdm=" + enc(currentTerm()) + "&" + f;
+                    if (!f.contains("xnxqdm=")) {
+                        String term2 = "";
+                        try { term2 = currentTerm(); } catch (Throwable ignored) { }
+                        if (!term2.isEmpty()) f = "xnxqdm=" + enc(term2) + "&" + f;
+                    }
                     if (!f.contains("rows=")) f = f + "&rows=50";
                     if (!f.contains("page=")) f = f + "&page=1";
                     JSONObject resp = postJsonObject("/new/student/xsgrkb/paginateQxkb", f);
@@ -239,14 +244,17 @@ public final class NepuBridge {
     }
 
     private JSONObject freeRoomsNow(String zc, String xq, int p1, int p2,
-                                    String jzwdm, String xqdm, String gnqdm) throws Exception {
+                                    String jzwdm, String xqdm, String gnqdm,
+                                    String rq) throws Exception {
         if (zc.isEmpty()) throw new SyncException("parse", "没算出来是第几周");
+        String term = "";
+        try { term = currentTerm(); } catch (Throwable ignored) { }
         String filter = "&jzwdm=" + enc(jzwdm) + "&xqdm=" + enc(xqdm) + "&gnqdm=" + enc(gnqdm)
-                + "&xnxqdm=" + enc(currentTerm());
+                + (term.isEmpty() ? "" : "&xnxqdm=" + enc(term));
         // ① 这一周排过课的教室 = 全集。教务的 paginateQxkb 不认 rq，只认 zc 和 xq。
         JSONObject w = postJsonObject("/new/student/xsgrkb/paginateQxkb",
                 "zc=" + enc(zc) + filter + "&page=1&rows=" + QXKB_ROWS);
-        JSONArray weekRows = rows(w);
+        JSONArray weekRows = rowsOrEmpty(w);
         java.util.LinkedHashMap<String, Boolean> universe = new java.util.LinkedHashMap<String, Boolean>();
         for (int i = 0; i < weekRows.length(); i++) {
             JSONObject r = weekRows.optJSONObject(i);
@@ -259,7 +267,41 @@ public final class NepuBridge {
         JSONObject day = postJsonObject("/new/student/xsgrkb/paginateQxkb",
                 "zc=" + enc(zc) + (xq.isEmpty() ? "" : "&xq=" + enc(xq)) + filter
                         + "&page=1&rows=" + QXKB_ROWS);
-        JSONArray dayRows = rows(day);
+        JSONArray dayRows = rowsOrEmpty(day);
+        // pkrq 是实际上课日期，和选的日期对一下，差几周就把 zc 掰回来。
+        int fix = weekFix(dayRows, rq);
+        if (fix == 0 && dayRows.length() == 0) {
+            // 周次偏了的时候这一天直接一条都没有，没法比日期，只能去隔壁两周试。
+            for (int d = -1; d <= 1; d += 2) {
+                int alt = intOf(zc, 1) + d;
+                if (alt < 1 || alt > 30) continue;
+                JSONArray probe = rowsOrEmpty(postJsonObject("/new/student/xsgrkb/paginateQxkb",
+                        "zc=" + enc(String.valueOf(alt))
+                                + (xq.isEmpty() ? "" : "&xq=" + enc(xq)) + filter
+                                + "&page=1&rows=1"));
+                if (probe.length() > 0 && weekFix(probe, rq) == 0) { fix = d; break; }
+            }
+        }
+        if (fix != 0) {
+            int zc2 = intOf(zc, 1) + fix;
+            if (zc2 >= 1 && zc2 <= 30) {
+                zc = String.valueOf(zc2);
+                w = postJsonObject("/new/student/xsgrkb/paginateQxkb",
+                        "zc=" + enc(zc) + filter + "&page=1&rows=" + QXKB_ROWS);
+                weekRows = rowsOrEmpty(w);
+                universe.clear();
+                for (int i = 0; i < weekRows.length(); i++) {
+                    JSONObject r = weekRows.optJSONObject(i);
+                    if (r == null) continue;
+                    String room = r.optString("jxcdmc").trim();
+                    if (!room.isEmpty()) universe.put(room, Boolean.TRUE);
+                }
+                day = postJsonObject("/new/student/xsgrkb/paginateQxkb",
+                        "zc=" + enc(zc) + (xq.isEmpty() ? "" : "&xq=" + enc(xq)) + filter
+                                + "&page=1&rows=" + QXKB_ROWS);
+                dayRows = rowsOrEmpty(day);
+            }
+        }
         for (int i = 0; i < dayRows.length(); i++) {
             JSONObject r = dayRows.optJSONObject(i);
             if (r == null) continue;
@@ -277,7 +319,35 @@ public final class NepuBridge {
                 .put("universe", universe.size()).put("occupied", busy.size())
                 .put("free", free)
                 .put("truncated", weekRows.length() >= QXKB_ROWS)
-                .put("empty", false);
+                .put("empty", universe.isEmpty());
+    }
+
+    /** 第一行 pkrq 与所选日期差几周。 */
+    private static int weekFix(JSONArray dayRows, String rq) {
+        String want = rq == null ? "" : rq.trim();
+        if (want.length() < 10 || dayRows == null) return 0;
+        for (int i = 0; i < dayRows.length(); i++) {
+            JSONObject r = dayRows.optJSONObject(i);
+            if (r == null) continue;
+            String got = r.optString("pkrq").trim();
+            if (got.length() < 10) continue;
+            long a = ymd(got), b = ymd(want);
+            if (a <= 0 || b <= 0) return 0;
+            return (int) Math.round((a - b) / (7.0 * 86400000L));
+        }
+        return 0;
+    }
+
+    /** "2026-12-07" → 当天零点的毫秒数，解析失败返回 0。 */
+    private static long ymd(String s) {
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA);
+            f.setLenient(false);
+            java.util.Date d = f.parse(s.substring(0, 10));
+            return d == null ? 0 : d.getTime();
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     /** 节次码是两位一节拼起来的："0304" = 3-4 节，"01020304" = 1-4 节，"05" = 第 5 节。 */
@@ -758,6 +828,11 @@ public final class NepuBridge {
     private JSONObject getJson(String path, String query) throws Exception {
         Response r = request("GET", BASE + path + (query == null || query.isEmpty() ? "" : "?" + query), null);
         return jsonObject(r);
+    }
+
+    /** 同 rows()，但「这一周一条排课都没有」算空数组，不算解析失败。 */
+    private static JSONArray rowsOrEmpty(JSONObject o) {
+        try { return rows(o); } catch (SyncException e) { return new JSONArray(); }
     }
 
     private JSONObject postJsonObject(String path, String form) throws Exception {
