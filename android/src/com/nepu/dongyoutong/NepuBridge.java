@@ -825,8 +825,8 @@ public final class NepuBridge {
         String type = c.getContentType();
         String text = new String(out.toByteArray(), StandardCharsets.UTF_8);
         if (code < 200 || code >= 300) throw new SyncException("http", "教务服务器返回 HTTP " + code);
-        boolean page = url.getPath().endsWith("/main.page") || url.getPath().endsWith("/week.page")
-                || url.getPath().equals("/new/desktop") || url.getPath().equals("/new/desktop/ggtzview.page");
+        boolean page = url.getPath().endsWith(".page")
+                || url.getPath().equals("/new/desktop");
         String lower = text.toLowerCase(java.util.Locale.ROOT);
         if (lower.contains("type=\"password\"") || lower.contains("type='password'")
                 || lower.contains("/users/sign_in") || lower.contains("lyuapserver/login")

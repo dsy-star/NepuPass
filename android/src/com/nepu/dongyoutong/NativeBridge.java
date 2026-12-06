@@ -94,8 +94,10 @@ public class NativeBridge {
             if (!"https".equalsIgnoreCase(url.getProtocol())) return false;
             if (url.getPort() != -1 && url.getPort() != 443) return false;
             // 2026-11-26：问题反馈表单（用户自己做在 Tally 上，国内可访问）。
-            //   它是静态表单页，不带任何本机凭据；提交完就没事了。
-            return host.equals("tally.so") || host.endsWith(".tally.so");
+            if (host.equals("tally.so") || host.endsWith(".tally.so")) return true;
+            // 2026-12-05：学校自己的域名（门户、WebVPN、教务都在 nepu.edu.cn
+            //   及其子域上）。只放行开窗，凭据闸 allowedRequestUrl 没动。
+            return host.equals("nepu.edu.cn") || host.endsWith(".nepu.edu.cn");
         } catch (Exception ignored) {
             return false;
         }
@@ -1005,12 +1007,12 @@ public class NativeBridge {
         }
     }
 
-    /** Open the verified NEPU portal in the system browser without sharing WebView cookies. */
+    /** 学校门户。走 WebVPN 代理那条域名，才和教务共用同一个登录态。 */
     @JavascriptInterface
     public String openPortal() {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://portal.nepu.edu.cn/#/index4"));
+                    Uri.parse("https://portal-nepu-edu-cn-s.webvpn.nepu.edu.cn/#/index4"));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             web.getContext().startActivity(intent);
             return "ok";

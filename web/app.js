@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 3;
+const APP_BETA_SEQ = 4;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -7666,7 +7666,8 @@ function qxDateText(rq) {
 function renderQxkb() {
   const box = $('qxMain');
   if (!box) return;
-  const bound = !!(DATA && DATA.profile && DATA.profile.studentId);
+  const bound = !!(DATA && (DATA.source === 'nepu'
+    || (DATA.profile && DATA.profile.studentId)));
   box.hidden = !(ROOM.tab === 'qxkb' && bound);
   if (box.hidden) return;
 
@@ -13901,7 +13902,7 @@ aboutSummary(aboutCached());
 $('cpMoreToggle').addEventListener('click', () => { switchTab('services'); });
 $('svBack').addEventListener('click', () => { switchTab('wiki'); });
 $('cpOpenPortal').addEventListener('click', () => {
-  const url = 'https://portal.nepu.edu.cn/#/index4';
+  const url = 'https://portal-nepu-edu-cn-s.webvpn.nepu.edu.cn/#/index4';
   if (NATIVE && window.NativeApi && typeof NativeApi.openWeb === 'function') {
     if (NativeApi.openWeb(url, '校园服务') === '') return;
   }
