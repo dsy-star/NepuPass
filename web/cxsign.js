@@ -171,7 +171,8 @@
         编码，见 components/FavoriteLocationSettingComponent.kt）—— 搬不进来。
         这里换成人自己存几个点，点一下就填好：教室就这么几间，存一次用一学期。 */
   var LS_SPOT = 'cx.sign.spots';
-  var MAX_SPOT = 8;
+  var MAX_SPOT = 20;   // 地址库容量（面板上只摆前 8 个，多的收进地址库）
+  var MAX_FACE = 5;    // 每个账号最多存几张人脸备选
 
   /* ==================================================================
    * 二、状态
@@ -213,7 +214,11 @@
     signOut: null,
 
     /* 账号管理页（独立整页，不是签到面板里的一块） */
-    page: 'sign',           // 'sign' | 'acct'
+    page: 'sign',
+    /* 地址库那一页的编辑态：spotEdit = 正在改哪一条（'' = 在新增），
+       spotDraft = 页面上那三个输入框里现在的值。 */
+    spotEdit: '',
+    spotDraft: { name: '', lat: '', lng: '' },           // 'sign' | 'acct'
     acctEdit: '',           // 账号页里正在展开的账号 id
     draft: { phone: '', pwd: '' },   // 登录表单
     loginBusy: false,
@@ -399,7 +404,14 @@
         var s = a[i] || {};
         var lat = trim(s.lat), lng = trim(s.lng);
         if (!lat || !lng) continue;
-        out.push({ name: trim(s.name) || '位置', lat: lat, lng: lng, addr: trim(s.addr) || trim(s.name) });
+        /* id 是「这一条」的稳定标识：改了名字也还是同一条。老数据没有 id，
+           用序号+坐标派生一个（同一份老数据每次派生结果一样，够用）。 */
+        out.push({
+          id: trim(s.id) || ('sp' + i + '_' + lat + '_' + lng),
+          name: trim(s.name) || '位置',
+          lat: lat, lng: lng,
+          addr: trim(s.addr) || trim(s.name) || '位置'
+        });
       }
       return out.slice(0, MAX_SPOT);
     } catch (e) { return []; }
@@ -408,6 +420,50 @@
   function spotsSave(list) {
     try { localStorage.setItem(LS_SPOT, JSON.stringify((list || []).slice(0, MAX_SPOT))); }
     catch (e) { /* 存不下就算了，这一次仍然用得上 */ }
+  }
+
+  function mkSpotId() {
+    return 'sp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  function spotById(id) {
+    var list = spotsLoad(), k = trim(id);
+    for (var i = 0; i < list.length; i++) if (list[i].id === k) return list[i];
+    return null;
+  }
+
+  /**
+   * 存一条地点：有 id 就改那一条；没有 id 时按**名字**覆盖（改了个坐标又存一次，
+   * 不该出现两个「三教 305」）。超过 MAX_SPOT 时丢最老的。
+   */
+  function spotUpsert(rec) {
+    var list = spotsLoad();
+    var name = trim(rec.name) || '位置';
+    var lat = trim(rec.lat), lng = trim(rec.lng);
+    var id = trim(rec.id);
+    var hit = -1;
+    if (id) {
+      for (var i = 0; i < list.length; i++) if (list[i].id === id) { hit = i; break; }
+    }
+    if (hit < 0) {
+      for (var k = 0; k < list.length; k++) if (list[k].name === name) { hit = k; break; }
+    }
+    var out = { id: (hit >= 0 ? list[hit].id : mkSpotId()), name: name,
+                lat: lat, lng: lng, addr: trim(rec.addr) || name };
+    if (hit >= 0) list[hit] = out; else list.push(out);
+    if (list.length > MAX_SPOT) list = list.slice(list.length - MAX_SPOT);
+    spotsSave(list);
+    return out;
+  }
+  
+  function spotRemove(id) {
+    var list = spotsLoad(), keep = [], gone = '', k = trim(id);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === k) { gone = list[i].name; continue; }
+      keep.push(list[i]);
+    }
+    spotsSave(keep);
+    return gone;
   }
 
   /** pairs → application/x-www-form-urlencoded。
@@ -1015,12 +1071,36 @@
     a.clientId = String(a.clientId || '');
     a.deviceCode = trim(a.deviceCode);
     a.faceObjectId = trim(a.faceObjectId);
-    /* 人脸照片的预览（240 宽 jpeg 的 data URL，6~10KB）。只认 data:image 开头 ——
+    /* 人脸备选：最多 MAX_FACE 张，每张 { objectId, at, thumb }。
+       老记录只有一个 faceObjectId —— 迁进列表，不丢；当前那张永远在列表里。 */
+    var fraw = (a.faceImages && a.faceImages.length) ? a.faceImages : [];
+    var flist = [], fseen = {};
+    for (var fx = 0; fx < fraw.length; fx++) {
+      var fo = fraw[fx] || {};
+      var foId = trim(fo.objectId);
+      if (!foId || fseen[foId]) continue;
+      fseen[foId] = 1;
+      var ft = String(fo.thumb || '');
+      if (ft && ft.indexOf('data:image/') !== 0) ft = '';   // 旧版写坏的不进 <img>
+      flist.push({ objectId: foId, at: Number(fo.at) || 0, thumb: ft });
+      if (flist.length >= MAX_FACE) break;
+    }
+    if (a.faceObjectId && !fseen[a.faceObjectId] && flist.length < MAX_FACE) {
+      flist.unshift({ objectId: a.faceObjectId, at: Number(a.at) || 0, thumb: '' });
+    }
+    if (!a.faceObjectId && flist.length) a.faceObjectId = flist[0].objectId;
+    a.faceImages = flist;
+    /* 当前那张的预览（240 宽 jpeg 的 data URL，6~10KB）。只认 data:image 开头 ——
        旧版本可能往里写过别的东西，别让它进 <img>。 */
     a.faceThumb = String(a.faceThumb || '');
     if (a.faceThumb && a.faceThumb.indexOf('data:image/') !== 0) a.faceThumb = '';
-    if (!a.faceImages || !a.faceImages.length) {
-      a.faceImages = a.faceObjectId ? [{ objectId: a.faceObjectId, at: Number(a.at) || 0 }] : [];
+    if (!a.faceThumb && a.faceObjectId) {
+      for (var fy = 0; fy < flist.length; fy++) {
+        if (flist[fy].objectId === a.faceObjectId && flist[fy].thumb) {
+          a.faceThumb = flist[fy].thumb;
+          break;
+        }
+      }
     }
     a.cookies = String(a.cookies || '');
     a.at = Number(a.at) || 0;
@@ -1503,20 +1583,112 @@
    * 把字节取回来，缩到 240 宽存进账号记录（`a.faceThumb`）—— 之后离线也能看，
    * 不用每次进页面都联网。
    */
-  function faceThumbOf(a) {
-    return (a && a.faceThumb) ? String(a.faceThumb) : '';
+  function faceThumbOf(a, oid) {
+    var o = trim(oid) || (a && a.faceObjectId) || '';
+    var rec = o ? faceRec(a, o) : null;
+    if (rec && rec.thumb) return String(rec.thumb);
+    return (o && a && o === a.faceObjectId && a.faceThumb) ? String(a.faceThumb) : '';
   }
 
-  function loadFaceThumb(a) {
-    if (!a || !a.faceObjectId) return Promise.resolve('');
-    if (a.faceThumb) return Promise.resolve(a.faceThumb);
-    if (S.faceThumbBusy[a.id]) return S.faceThumbBusy[a.id];
+  /* 人脸备选列表（永远是数组，别让调用方判空）。 */
+  function faceImagesOf(a) {
+    return (a && a.faceImages && a.faceImages.length) ? a.faceImages : [];
+  }
+
+  function faceRec(a, oid) {
+    var list = faceImagesOf(a), o = trim(oid);
+    for (var i = 0; i < list.length; i++) {
+      if (trim(list[i].objectId) === o) return list[i];
+    }
+    return null;
+  }
+
+  /**
+   * 把一张人脸加进备选，并切成「当前用这张」。
+   *
+   * 已经有的不重复加，只把它挪到最前面（最近用过的排前面）。超过 MAX_FACE 时
+   * 丢掉**最久没用**的那张 —— 但绝不丢当前这张（它是列表第一个，所以天然安全）。
+   */
+  function faceAdd(a, oid) {
+    var o = trim(oid);
+    if (!a || !o) return '';
+    var list = faceImagesOf(a).slice();          // 拷一份再改，半路出错不会留下半张表
+    var hit = -1;
+    for (var i = 0; i < list.length; i++) {
+      if (trim(list[i].objectId) === o) { hit = i; break; }
+    }
+    /* 已经有的那张**连同缩略图一起**挪到最前面；没有才新建一条。 */
+    var rec = hit >= 0 ? list.splice(hit, 1)[0]
+                       : { objectId: o, at: nowSec(), thumb: '' };
+    list.unshift(rec);
+    if (list.length > MAX_FACE) list = list.slice(0, MAX_FACE);
+    a.faceImages = list;
+    a.faceObjectId = o;
+    a.faceThumb = rec.thumb || '';
+    delete S.faceThumbTried[a.id + ':' + o];
+    return o;
+  }
+
+  /* 切到某一张（不重新上传，只是改「用哪张」）。 */
+  function faceSelect(a, oid) {
+    var o = trim(oid);
+    if (!a || !faceRec(a, o)) return;
+    a.faceObjectId = o;
+    var cur = faceRec(a, o);
+    a.faceThumb = (cur && cur.thumb) ? cur.thumb : '';
+    delete S.faceThumbTried[a.id + ':' + o];
+    accountsSave();
+    if (S.page === 'acct') renderAcct();
+    loadFaceThumb(a, o).catch(function () { /* 取不到就显示占位，不弹错 */ });
+  }
+
+  /* 删掉某一张；删的是当前那张就顺位到第一张。 */
+  function faceDrop(a, oid) {
+    var o = trim(oid) || (a && a.faceObjectId) || '';
+    if (!a || !o) return '';
+    var keep = [];
+    for (var i = 0; i < faceImagesOf(a).length; i++) {
+      if (trim(a.faceImages[i].objectId) !== o) keep.push(a.faceImages[i]);
+    }
+    a.faceImages = keep;
+    if (a.faceObjectId === o) {
+      a.faceObjectId = keep.length ? trim(keep[0].objectId) : '';
+      a.faceThumb = (keep.length && keep[0].thumb) ? keep[0].thumb : '';
+    }
+    delete S.faceThumbTried[a.id + ':' + o];
+    return a.faceObjectId;
+  }
+
+  /* 一句话说清「现在用第几张、一共存了几张」。 */
+  function faceSummary(a) {
+    var list = faceImagesOf(a), o = (a && a.faceObjectId) || '';
+    if (!o) return '没设 —— 人脸签到要用';
+    var idx = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].objectId === o) { idx = i + 1; break; }
+    }
+    return '在用第 ' + (idx || 1) + ' 张 · 共 ' + list.length + '/' + MAX_FACE + ' 张（' + o + '）';
+  }
+
+  /**
+   * 取某一版的预览：走原生 `Android.cxSignGet`（带 Referer、不带任何 cookie）
+   * 把字节取回来，缩到 240 宽，存进那一张的 `thumb`（当前那张同时写 `a.faceThumb`）。
+   * oid 缺省 = 当前那张。
+   */
+  function loadFaceThumb(a, oid) {
+    var o = trim(oid) || (a && a.faceObjectId) || '';
+    if (!a || !o) return Promise.resolve('');
+    var key = a.id + ':' + o;
+    var rec = faceRec(a, o);
+    if (rec && rec.thumb) return Promise.resolve(rec.thumb);
+    if (o === a.faceObjectId && a.faceThumb) return Promise.resolve(a.faceThumb);
+    if (S.faceThumbBusy[key]) return S.faceThumbBusy[key];
     if (typeof Android === 'undefined' || !Android || typeof Android.cxSignGet !== 'function') {
       return Promise.reject(mk('这个版本还取不了预览（新包里才有）', 'native'));
     }
     var p = new Promise(function (resolve) {
       var raw = '';
-      try { raw = Android.cxSignGet(faceImageUrl(a.faceObjectId), K.REF) || ''; }
+      try { raw = Android.cxSignGet(faceImageUrl(o), K.REF) || ''; }
       catch (e) { raw = ''; }
       var box = {};
       try { box = JSON.parse(raw) || {}; } catch (e2) { box = {}; }
@@ -1531,18 +1703,20 @@
     }).then(function (b64) {
       return 'data:image/jpeg;base64,' + b64;
     }).then(function (url) {
-      delete S.faceThumbBusy[a.id];
-      a.faceThumb = url;
+      delete S.faceThumbBusy[key];
+      var r2 = faceRec(a, o);
+      if (r2) r2.thumb = url;
+      if (a.faceObjectId === o) a.faceThumb = url;
       accountsSave();
       if (S.page === 'acct') renderAcct();
       return url;
     }, function (e) {
-      delete S.faceThumbBusy[a.id];
-      S.faceThumbTried[a.id] = 1;
+      delete S.faceThumbBusy[key];
+      S.faceThumbTried[key] = 1;
       if (S.page === 'acct') renderAcct();
       throw e;
     });
-    S.faceThumbBusy[a.id] = p;
+    S.faceThumbBusy[key] = p;
     if (S.page === 'acct') renderAcct();
     return p;
   }
@@ -2530,6 +2704,18 @@
     /* 照片选择 */
     '.cxm-photo{display:flex;gap:10px;align-items:center;margin:10px 0}',
     '.cxm-photo img{width:60px;height:60px;border-radius:10px;object-fit:cover;background:var(--fill)}',
+    /* 人脸备选：一排小图，点哪张就切到哪张。带「在用」的那张有边框。 */
+    '.cxm-faces{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px}',
+    '.cxm-face{width:60px;margin:0;padding:4px;border:1px solid var(--card-line);',
+    'border-radius:10px;background:var(--fill);display:flex;flex-direction:column;',
+    'align-items:center;gap:4px;cursor:pointer;font:inherit;color:inherit}',
+    '.cxm-face.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-glow)}',
+    '.cxm-face img{width:48px;height:48px;object-fit:cover;border-radius:6px;display:block;background:var(--fill)}',
+    '.cxm-face .cxm-faceno{width:48px;height:48px;border-radius:6px;display:flex;',
+    'align-items:center;justify-content:center;font-size:11px;color:var(--cxm-faint);',
+    'background:rgba(0,0,0,.05)}',
+    '.cxm-face b{font-size:11px;font-weight:600;color:var(--cxm-sub);line-height:1.2;white-space:nowrap}',
+    '.cxm-face.on b{color:var(--accent)}',
     '.cxm-phono{width:60px;height:60px;border-radius:10px;background:var(--fill);' +
     'display:flex;align-items:center;justify-content:center;text-align:center;' +
     'font-size:11px;line-height:1.25;color:var(--cxm-faint);padding:4px;box-sizing:border-box}',
@@ -2636,7 +2822,7 @@
     pg.innerHTML =
       '<div class="cxm-pghead">' +
         '<button class="cxm-pgt" id="cxmPgBack">返回</button>' +
-        '<div class="cxm-title">账号</div>' +
+        '<div class="cxm-title" id="cxmPgTitle">账号</div>' +
       '</div>' +
       '<div class="cxm-pgbody" id="cxmPgBody"></div>';
 
@@ -2675,6 +2861,7 @@
       scanTip: scan.querySelector('#cxmScanTip'),
       pg: pg,
       pgBody: pg.querySelector('#cxmPgBody'),
+      pgTitle: pg.querySelector('#cxmPgTitle'),
       map: map,
       mapView: map.querySelector('#cxmMapView'),
       mapCo: map.querySelector('#cxmMapCo')
@@ -2686,9 +2873,12 @@
     });
     D.body.addEventListener('click', onBodyClick);
     D.body.addEventListener('input', onBodyInput);
-    pg.querySelector('#cxmPgBack').addEventListener('click', closeAcct);
+    /* 这一个整页容器现在装两页：账号、地址库。返回键按当前页分流。 */
+    pg.querySelector('#cxmPgBack').addEventListener('click', pgBack);
     D.pgBody.addEventListener('click', onAcctClick);
     D.pgBody.addEventListener('input', onAcctInput);
+    D.pgBody.addEventListener('click', onSpotClick);
+    D.pgBody.addEventListener('input', onSpotInput);
     scan.querySelector('#cxmScanX').addEventListener('click', function () { scanStop(); });
 
     map.querySelector('#cxmMapX').addEventListener('click', mapClose);
@@ -2840,13 +3030,18 @@
     /* 服务端给的签到点永远排第一：它是最不会错的那一个。 */
     h.push('<button class="cxm-spot' + (act.pointLat && !trim(S.inputs[act.id + ':lat']) ? ' on' : '') +
            '" data-cx="spotuse" data-aid="' + aid + '">用签到点</button>');
-    for (var i = 0; i < list.length; i++) {
+    /* 面板上只摆前 8 个：再多就挤成一片，剩下的进「地址库」里挑。 */
+    var showN = list.length > 8 ? 8 : list.length;
+    for (var i = 0; i < showN; i++) {
       var s = list[i];
       var on = trim(S.inputs[act.id + ':lat']) === trim(s.lat) &&
                trim(S.inputs[act.id + ':lng']) === trim(s.lng);
       h.push('<button class="cxm-spot' + (on ? ' on' : '') + '" data-cx="spot" data-aid="' + aid +
-             '" data-i="' + i + '">' + esc(s.name) + '</button>');
+             '" data-id="' + esc(s.id) + '">' + esc(s.name) + '</button>');
     }
+    /* 不管摆了几个，都留一个进地址库的口子 —— 那里能改名、能改坐标、能删。 */
+    h.push('<button class="cxm-spot" data-cx="spotbox" data-aid="' + aid + '">地址库' +
+           (list.length ? '（' + list.length + '）' : '') + '…</button>');
     h.push('</div>');
 
     h.push('<div class="cxm-btns">');
@@ -2855,10 +3050,7 @@
     h.push('</div>');
 
     h.push('<div class="cxm-btns">');
-    h.push('<button class="cxm-btn ghost cxm-btn-sm" data-cx="spotsave" data-aid="' + aid + '">存为常用</button>');
-    if (list.length) {
-      h.push('<button class="cxm-btn ghost cxm-btn-sm" data-cx="spotdel" data-aid="' + aid + '">删掉一个</button>');
-    }
+    h.push('<button class="cxm-btn ghost cxm-btn-sm" data-cx="spotsave" data-aid="' + aid + '">存进地址库</button>');
     h.push('</div>');
 
     /* 填反了就说一句：静默换位会让人以为「我填对了」，下次还这么填。 */
@@ -3051,6 +3243,11 @@
       }
     }
 
+    /* 地址库入口：常驻在面板底部。
+       用户的原话是「提前配置好地址，到时候一键选择」——「提前」就意味着手上
+       可能一个签到活动都没有，所以这个口子不能只挂在「位置签到」那一栏。 */
+    var spotsLen = spotsLoad().length;
+
     /* 结果 */
     var so = renderSignOut();
     if (so) h.push(so);
@@ -3060,6 +3257,8 @@
     /* 兜底出口：未知类型 / 要真人脸的时候，唯一正确的动作是回学习通。
        把按钮放在这儿，别让人自己去翻桌面。 */
     h.push('<div class="cxm-btns" style="margin-top:12px">');
+    h.push('<button class="cxm-btn ghost" data-cx="spotbox" data-aid="">地址库' +
+           (spotsLen ? '（' + spotsLen + '）' : '') + '…</button>');
     h.push('<button class="cxm-btn" data-cx="app">打开学习通</button>');
     h.push('</div>');
 
@@ -3208,6 +3407,11 @@
        ⚠️ 这一段必须在下面那句 `var a = actById(aid); if (!a) return;` **之前**：
        签退卡不属于列表里的任何一条活动（它没有 data-aid），摆在后面会被
        `!a` 直接 return 掉 —— 点了毫无反应，正是最难查的那种。 */
+    /* 地址库入口：面板级的，不属于任何一条活动（data-aid 为空）。
+       ⚠️ 必须在下面那句 `var a = actById(aid); if (!a) return;` **之前** ——
+       否则点了毫无反应（和签退卡同一个坑）。 */
+    if (act === 'spotbox') { openSpots(); return; }
+
     if (act === 'signout') {
       var so = S.signOut;
       if (!so || !so.id) { showToast('这条签退还没发布'); return; }
@@ -3452,9 +3656,7 @@
 
     /* 点一个存过的地点：坐标和名字一起填进去，人不用看数字。 */
     if (act === 'spot') {
-      var list = spotsLoad();
-      var si = Number(el.getAttribute('data-i'));
-      var sp = list[si];
+      var sp = spotById(el.getAttribute('data-id'));
       if (!sp) { showToast('这个地点不在了'); return; }
       S.inputs[aid + ':lat'] = sp.lat;
       S.inputs[aid + ':lng'] = sp.lng;
@@ -3464,44 +3666,21 @@
     }
 
     /* 把现在填的这一组存成常用（名字取「地点」那一栏，空着就用坐标）。 */
+    /* 把现在填的这一组存进地址库（名字取「地点」那一栏，空着就用坐标）。 */
     if (act === 'spotsave') {
       var lat = trim(S.inputs[aid + ':lat']) || (a.pointLat ? num6(a.pointLat) : '');
       var lng = trim(S.inputs[aid + ':lng']) || (a.pointLng ? num6(a.pointLng) : '');
       if (!lat || !lng) { showToast('先有个坐标再存（用签到点，或者填一组）'); return; }
-      var name = trim(S.inputs[aid + ':addr']) || (lat + ', ' + lng);
-      var all = spotsLoad();
-      /* 同名覆盖：改了个坐标又存一次，不该出现两个「三教 305」。 */
-      var hit = -1;
-      for (var k = 0; k < all.length; k++) if (all[k].name === name) { hit = k; break; }
-      var rec = { name: name, lat: lat, lng: lng, addr: name };
-      if (hit >= 0) all[hit] = rec; else all.push(rec);
-      if (all.length > MAX_SPOT) all = all.slice(all.length - MAX_SPOT);
-      spotsSave(all);
-      showToast('存好了：' + name);
+      var p3 = normLatLng(lat, lng);
+      if (!p3) { showToast('这两个数不像是经纬度，先改一下'); return; }
+      var name = trim(S.inputs[aid + ':addr']) || (num6(p3.lat) + ', ' + num6(p3.lng));
+      spotUpsert({ name: name, lat: num6(p3.lat), lng: num6(p3.lng), addr: name });
+      showToast('存进地址库了：' + name);
       paint();
       return;
     }
 
-    /* 删：只删「现在选中的那一个」，不弹第二个面板问删哪个。 */
-    if (act === 'spotdel') {
-      var dl = spotsLoad();
-      var curLat = trim(S.inputs[aid + ':lat']);
-      var curLng = trim(S.inputs[aid + ':lng']);
-      var idx = -1;
-      for (var m = 0; m < dl.length; m++) {
-        if (trim(dl[m].lat) === curLat && trim(dl[m].lng) === curLng) { idx = m; break; }
-      }
-      if (idx < 0) { showToast('先点一个存过的地点，再删它'); return; }
-      var gone = dl[idx].name;
-      dl.splice(idx, 1);
-      spotsSave(dl);
-      delete S.inputs[aid + ':lat'];
-      delete S.inputs[aid + ':lng'];
-      delete S.inputs[aid + ':addr'];
-      showToast('删了：' + gone);
-      paint();
-      return;
-    }
+    /* 地址库的 openSpots() 在函数开头（那条守卫之前），别在这儿重复。 */
   }
 
   /* ---------------------------------------------------------------- 刷新 */
@@ -3749,7 +3928,8 @@
    */
 
   function openAcct() {
-    ensureDom();
+    var d0 = ensureDom();
+    if (d0.pgTitle) d0.pgTitle.textContent = '账号';
     S.page = 'acct';
     S.acctEdit = S.acctId || '';
     /* 🔴 把签到面板整个藏起来，而不是让它留在账号页底下当背景。
@@ -3773,6 +3953,205 @@
     paint();
   }
 
+  /* ------------------------------------------------------- 地址库（整页） */
+
+  /**
+   * 地址库：提前把常去的地点配好（名字 + 纬度 + 经度），签到的时候点一下就用。
+   *
+   * 为什么不复用面板里那排药丸：那排只能「用」和「存」，改名、改坐标、删都得
+   * 先点进某一场签到才有地方做 —— 地址是**跟签到无关**的东西，该有自己的一页。
+   */
+  function openSpots() {
+    var d = ensureDom();
+    S.page = 'spots';
+    S.spotEdit = '';
+    S.spotDraft = { name: '', lat: '', lng: '' };
+    S.pgMsg = '';
+    if (d.pgTitle) d.pgTitle.textContent = '地址库';
+    /* 面板整块收起来（同账号页的道理：整屏不透明，留着只会两层一起被读屏念）。 */
+    d.mask.hidden = true;
+    d.pg.hidden = false;
+    renderSpots();
+  }
+
+  function closeSpots() {
+    S.page = 'sign';
+    S.spotEdit = '';
+    S.spotDraft = { name: '', lat: '', lng: '' };
+    if (D) {
+      D.pg.hidden = true;
+      D.mask.hidden = false;
+      if (D.pgTitle) D.pgTitle.textContent = '账号';   // 下次进账号页还是「账号」
+    }
+    paint();
+  }
+
+  /* 整页容器的返回键：在哪一页，就从哪一页出去。 */
+  function pgBack() {
+    if (S.page === 'spots') { closeSpots(); return; }
+    closeAcct();
+  }
+
+  /* 地址库里的一行（只读展示 + 改/删）。 */
+  function spotRow(sp, on) {
+    var h = [];
+    h.push('<div class="cxm-arow' + (on ? ' on' : '') + '">');
+    h.push('<div class="cxm-ah">');
+    h.push('<div style="flex:1;min-width:0">');
+    h.push('<div class="cxm-aname">' + esc(sp.name) + '</div>');
+    h.push('<div class="cxm-ameta">' + esc(sp.lat) + ', ' + esc(sp.lng) + '</div>');
+    h.push('</div>');
+    if (on) h.push('<span class="cxm-tag on">在改</span>');
+    /* 两颗小按钮挤在名字右边：每条地址占一行就够了。
+       flex:none 是必需的 —— .cxm-btn 默认 flex:1，不写就会被拉成一整条。 */
+    h.push('<button class="cxm-btn ghost cxm-btn-sm" style="flex:none;min-width:64px" data-sx="sedit" data-id="' +
+           esc(sp.id) + '">改</button>');
+    h.push('<button class="cxm-btn ghost cxm-btn-sm" style="flex:none;min-width:64px" data-sx="sdel" data-id="' +
+           esc(sp.id) + '">删</button>');
+    h.push('</div>');
+    h.push('</div>');
+    return h.join('');
+  }
+
+  /* 底部那张表单（新增和编辑共用，靠 S.spotEdit 区分）。 */
+  function spotForm() {
+    var dk = S.spotDraft || { name: '', lat: '', lng: '' };
+    var editing = !!trim(S.spotEdit);
+    var h = [];
+    h.push('<div class="cxm-f"><label>名字</label>' +
+           '<input class="cxm-in" data-si="name" value="' + esc(dk.name) +
+           '" placeholder="三教 305 / 宿舍 / 图书馆"></div>');
+    h.push('<div class="cxm-f"><label>纬度</label>' +
+           '<input class="cxm-in" data-si="lat" inputmode="decimal" value="' + esc(dk.lat) +
+           '" placeholder="46.6046"></div>');
+    h.push('<div class="cxm-f"><label>经度</label>' +
+           '<input class="cxm-in" data-si="lng" inputmode="decimal" value="' + esc(dk.lng) +
+           '" placeholder="125.1568"></div>');
+    h.push('<div class="cxm-btns">');
+    h.push('<button class="cxm-btn ghost cxm-btn-sm" data-sx="smap">在地图上选</button>');
+    h.push('<button class="cxm-btn ghost cxm-btn-sm" data-sx="sloc">用当前位置</button>');
+    h.push('</div>');
+    h.push('<div class="cxm-btns">');
+    h.push('<button class="cxm-btn primary" data-sx="ssave">' +
+           (editing ? '存下这一条' : '加进地址库') + '</button>');
+    if (editing) {
+      h.push('<button class="cxm-btn ghost" data-sx="scancel">不改了</button>');
+    }
+    h.push('</div>');
+    h.push('<div class="cxm-ahint">纬度/经度填反了会自动换过来（纬度不可能超过 90）。' +
+           '要精确到能签到，用「在地图上选」最稳 —— 十字准星对着楼门口。</div>');
+    return h.join('');
+  }
+
+  function renderSpots() {
+    var d = ensureDom();
+    var list = spotsLoad();
+    var editing = trim(S.spotEdit);
+    var h = [];
+    h.push('<div class="cxm-tip">这里配好的地点，签到的时候点一下就能用。' +
+           '最多存 ' + MAX_SPOT + ' 个，现在存了 ' + list.length + ' 个。</div>');
+    if (S.pgMsg) h.push('<div class="cxm-tip">' + esc(S.pgMsg) + '</div>');
+    if (!list.length) {
+      h.push('<div class="cxm-empty">地址库还是空的。<br>' +
+             '下面填一个，或者在签到面板点「在地图上选」再点「存进地址库」。</div>');
+    }
+    for (var i = 0; i < list.length; i++) h.push(spotRow(list[i], editing === list[i].id));
+    h.push('<div class="cxm-sep"></div>');
+    h.push('<div class="cxm-card">');
+    h.push('<div class="cxm-tip" style="margin-top:0">' +
+           (editing ? '改这一条' : '加一个地点') + '</div>');
+    h.push(spotForm());
+    h.push('</div>');
+    d.pgBody.innerHTML = h.join('');
+  }
+
+  function onSpotClick(ev) {
+    var el = ev.target;
+    while (el && el !== D.pgBody && !(el.getAttribute && el.getAttribute('data-sx'))) {
+      el = el.parentNode;
+    }
+    if (!el || !el.getAttribute) return;
+    var act = el.getAttribute('data-sx');
+    if (!act) return;
+    var id = el.getAttribute('data-id') || '';
+    var dk = S.spotDraft || { name: '', lat: '', lng: '' };
+
+    if (act === 'sedit') {
+      var sp = spotById(id);
+      if (!sp) { S.pgMsg = '这条不在了'; renderSpots(); return; }
+      S.spotEdit = sp.id;
+      S.spotDraft = { name: sp.name, lat: sp.lat, lng: sp.lng };
+      S.pgMsg = '在下面改「' + sp.name + '」，改完点「存下这一条」';
+      renderSpots();
+      return;
+    }
+
+    if (act === 'sdel') {
+      var gone = spotRemove(id);
+      if (S.spotEdit === id) { S.spotEdit = ''; S.spotDraft = { name: '', lat: '', lng: '' }; }
+      S.pgMsg = gone ? ('删了：' + gone) : '这条不在了';
+      renderSpots();
+      return;
+    }
+
+    if (act === 'scancel') {
+      S.spotEdit = '';
+      S.spotDraft = { name: '', lat: '', lng: '' };
+      S.pgMsg = '';
+      renderSpots();
+      return;
+    }
+
+    if (act === 'ssave') {
+      var p = normLatLng(dk.lat, dk.lng);
+      if (!trim(dk.lat) || !trim(dk.lng) || !p) {
+        S.pgMsg = '纬度和经度都要填，而且得是数字';
+        renderSpots();
+        return;
+      }
+      var nm = trim(dk.name) || ('地点 ' + (spotsLoad().length + 1));
+      var rec = spotUpsert({ id: S.spotEdit, name: nm, lat: num6(p.lat), lng: num6(p.lng) });
+      S.spotEdit = '';
+      S.spotDraft = { name: '', lat: '', lng: '' };
+      S.pgMsg = '存好了：' + rec.name + '（' + rec.lat + ', ' + rec.lng + '）' +
+                (p.swapped ? ' · 两个数看着填反了，已自动换过来' : '');
+      renderSpots();
+      return;
+    }
+
+    if (act === 'smap') {
+      var seed = normLatLng(dk.lat, dk.lng);
+      mapOpen(null, seed || undefined);
+      return;
+    }
+
+    if (act === 'sloc') {
+      showToast('正在取定位…');
+      locateOnce().then(function (j) {
+        if (!j || !j.ok) { showToast((j && j.msg) || '取定位失败，用「在地图上选」'); return; }
+        var g = wgs2gcj(Number(j.lat), Number(j.lng));
+        var p2 = normLatLng(g.lat, g.lng);
+        if (!p2) { showToast('定位结果不可用，用「在地图上选」'); return; }
+        S.spotDraft.lat = num6(p2.lat);
+        S.spotDraft.lng = num6(p2.lng);
+        S.pgMsg = '定位填好了（精度约 ' + Math.round(Number(j.acc) || 0) + ' 米，' +
+                  (j.src === 'live' ? '刚取的' : '上次的') + '）';
+        renderSpots();
+      }).catch(function (e) {
+        showToast(msgOf(e) || '取定位失败，用「在地图上选」');
+      });
+      return;
+    }
+  }
+
+  function onSpotInput(ev) {
+    var el = ev.target;
+    if (!el || !el.getAttribute) return;
+    var k = el.getAttribute('data-si');
+    if (!k) return;
+    if (!S.spotDraft) S.spotDraft = { name: '', lat: '', lng: '' };
+    S.spotDraft[k] = el.value;
+  }
   function acctRow(a) {
     var on = a.id === S.acctId;
     var edit = a.id === S.acctEdit;
@@ -3824,37 +4203,50 @@
     }
 
     h.push('<div class="cxm-sep"></div>');
-    h.push('<div class="cxm-kv"><i>人脸照片</i><span>' +
-           (a.faceObjectId ? '已设（' + esc(a.faceObjectId) + '）' : '没设 —— 人脸签到要用') +
-           '</span></div>');
-    if (a.faceObjectId) {
-      var th = faceThumbOf(a);
-      if (th) {
-        h.push('<div class="cxm-photo"><img src="' + esc(th) + '" alt="人脸照片预览"></div>');
-      } else if (S.faceThumbBusy[a.id]) {
-        h.push('<div class="cxm-photo"><div class="cxm-phono">正在取<br>预览…</div></div>');
-      } else {
-        h.push('<div class="cxm-photo"><div class="cxm-phono">' +
-               (S.faceThumbTried[a.id] ? '预览取不到' : '还没有预览') + '</div></div>');
-        /* 自动试一次就够 —— 每次进页面都重试会让「取不到」变成一直重试。 */
-        if (!S.faceThumbTried[a.id]) {
-          S.faceThumbTried[a.id] = 1;
-          setTimeout(function () {
-            loadFaceThumb(a).catch(function () { /* 提示已经画在框里了 */ });
-          }, 0);
-        }
+    h.push('<div class="cxm-kv"><i>人脸照片</i><span>' + faceSummary(a) + '</span></div>');
+    /* 一排备选小图：点哪张就切到哪张（不用重新上传）。 */
+    var fList = faceImagesOf(a);
+    if (fList.length) {
+      h.push('<div class="cxm-faces">');
+      for (var fj = 0; fj < fList.length; fj++) {
+        var fIt = fList[fj];
+        var fOn = fIt.objectId === a.faceObjectId;
+        var fTh = faceThumbOf(a, fIt.objectId);
+        h.push('<button class="cxm-face' + (fOn ? ' on' : '') + '"' +
+               ' data-cx="afacesel" data-id="' + esc(a.id) + '"' +
+               ' data-oid="' + esc(fIt.objectId) + '"' +
+               ' aria-pressed="' + (fOn ? 'true' : 'false') + '">');
+        if (fTh) h.push('<img src="' + esc(fTh) + '" alt="人脸备选">');
+        else h.push('<span class="cxm-faceno">' + esc(fIt.objectId.slice(0, 4)) + '</span>');
+        h.push('<b>' + (fOn ? '在用' : '用这张') + '</b>');
+        h.push('</button>');
+      }
+      h.push('</div>');
+      /* 只给「当前这张」自动取一次预览；别的小图等点过去再取，省请求。 */
+      var curKey = a.id + ':' + a.faceObjectId;
+      if (!faceThumbOf(a) && !S.faceThumbBusy[curKey] && !S.faceThumbTried[curKey]) {
+        S.faceThumbTried[curKey] = 1;
+        setTimeout(function () {
+          loadFaceThumb(a).catch(function () { /* 取不到就把占位留在框里 */ });
+        }, 0);
       }
     }
     h.push('<div class="cxm-btns">');
-    h.push('<button class="cxm-btn ghost" data-cx="afaceget" data-id="' + esc(a.id) +
-           '">用学习通里那张</button>');
     h.push('<button class="cxm-btn ghost" data-cx="afaceup" data-id="' + esc(a.id) +
            '">自己传一张</button>');
+    h.push('<button class="cxm-btn ghost" data-cx="afaceget" data-id="' + esc(a.id) +
+           '">用学习通里那张</button>');
+    h.push('</div>');
+    h.push('<div class="cxm-btns">');
     if (a.faceObjectId) {
       h.push('<button class="cxm-btn ghost" data-cx="afaceimg" data-id="' + esc(a.id) +
              '">刷新预览</button>');
-    }
+      h.push('<button class="cxm-btn ghost" data-cx="afacedel" data-id="' + esc(a.id) +
+             '">删掉这张</button>');
+    }
     h.push('</div>');
+        h.push('<div class="cxm-ahint">最多存 ' + MAX_FACE + ' 张，点哪张就切到哪张 —— ' +
+           '换一张不用重新传，也不会把旧的那张冲掉。</div>');
 
     h.push('<div class="cxm-sep"></div>');
     h.push('<div class="cxm-btns">');
@@ -4079,18 +4471,16 @@
       return;
     }
 
+    /* 取学习通里那张：加进备选库，并切成当前这张。 */
     if (act === 'afaceget' && a) {
       S.loginBusy = true; S.pgMsg = '正在从学习通取那张照片…'; renderAcct();
       withAcct(a, function () { return fetchProfileFace(); }).then(function (oid) {
-        a.faceObjectId = oid;
-        /* 换了照片，旧预览就不能再用（那是上一张的脸） */
-        a.faceThumb = '';
-        delete S.faceThumbTried[a.id];
+        faceAdd(a, oid);
         accountsSave();
         S.loginBusy = false;
-        S.pgMsg = '取到了（' + oid + '）';
+        S.pgMsg = '取到了，已经切成这一张（' + oid + '）';
         renderAcct();
-        loadFaceThumb(a).catch(function () {});
+        loadFaceThumb(a, oid).catch(function () { /* 占位会留在小图上 */ });
       }).catch(function (e) {
         S.loginBusy = false;
         S.pgMsg = msgOf(e);
@@ -4099,6 +4489,7 @@
       return;
     }
 
+    /* 自己传一张：上传成功就进备选库（最多 MAX_FACE 张），并切过去。 */
     if (act === 'afaceup' && a) {
       S.loginBusy = true; S.pgMsg = '选一张照片…'; renderAcct();
       pickImage().then(function (dataUrl) {
@@ -4108,14 +4499,12 @@
         });
       }).then(function (oid) {
         if (!oid) { S.loginBusy = false; S.pgMsg = ''; renderAcct(); return; }
-        a.faceObjectId = oid;
-        a.faceThumb = '';
-        delete S.faceThumbTried[a.id];
+        faceAdd(a, oid);
         accountsSave();
         S.loginBusy = false;
-        S.pgMsg = '换好了（' + oid + '）';
+        S.pgMsg = '换好了，已经切成这一张（' + oid + '）';
         renderAcct();
-        loadFaceThumb(a).catch(function () {});
+        loadFaceThumb(a, oid).catch(function () { /* 占位会留在小图上 */ });
       }).catch(function (e) {
         S.loginBusy = false;
         S.pgMsg = msgOf(e);
@@ -4124,10 +4513,36 @@
       return;
     }
 
+    /* 点一张备选：只是改「用哪张」，不重新上传，也不清掉别的。 */
+    if (act === 'afacesel' && a) {
+      var selOid = el.getAttribute('data-oid') || '';
+      if (!selOid) return;
+      if (selOid === a.faceObjectId) {
+        S.pgMsg = '现在用的就是这一张';
+        renderAcct();
+        return;
+      }
+      faceSelect(a, selOid);
+      S.pgMsg = '切到这一张了（' + selOid + '）';
+      renderAcct();
+      return;
+    }
+
+    /* 删一张（默认删当前这张）：删完顺位到第一张，不会把账号搞成「没有人脸」。 */
+    if (act === 'afacedel' && a) {
+      var delOid = el.getAttribute('data-oid') || a.faceObjectId;
+      if (!faceImagesOf(a).length) return;
+      faceDrop(a, delOid);
+      accountsSave();
+      S.pgMsg = '删了（还剩 ' + faceImagesOf(a).length + ' 张）';
+      renderAcct();
+      return;
+    }
+
     if (act === 'afaceimg' && a) {
       if (!a.faceObjectId) return;
       a.faceThumb = '';
-      delete S.faceThumbTried[a.id];
+      delete S.faceThumbTried[a.id + ':' + (a.faceObjectId || '')];
       S.pgMsg = '正在取预览…';
       renderAcct();
       loadFaceThumb(a).then(function () {
@@ -4297,23 +4712,36 @@
     }
   }
 
-  function mapOpen(act) {
+  function mapOpen(act, seed) {
     ensureDom();
-    MAP.act = act;
+    MAP.act = act || null;
+    MAP.from = S.page;   // 关地图的时候回哪一页
+    /* 🔴 判据是「谁打开的地图」，不是「有没有带坐标」：
+       从地址库点「在地图上挑」时草稿多半还是空的，seed 是 undefined ——
+       以前用 !!seed 判，就是从地址库进去也当成普通地图，点「用这里」什么都不做
+       （act 是 null，直接 return），看着像按钮坏了。 */
+    MAP.forSpot = (S.page === 'spots') || !!seed;
     /* 打开时站在哪儿：手填的 > 签到点 > 学校一带 —— 都没有也不白屏，
        瓦片铺出来就是一张能拖的地图。 */
-    var loc = locOf(act);
+    var loc = act ? locOf(act) : null;
     var spots = spotsLoad();
-    var lat = loc ? Number(loc.lat) : (act.pointLat ? Number(act.pointLat)
-              : (spots.length ? Number(spots[0].lat) : 46.6046));
-    var lng = loc ? Number(loc.lng) : (act.pointLng ? Number(act.pointLng)
-              : (spots.length ? Number(spots[0].lng) : 125.1568));
+    var lat, lng;
+    if (seed && isFinite(Number(seed.lat)) && isFinite(Number(seed.lng))) {
+      lat = Number(seed.lat); lng = Number(seed.lng);
+    } else {
+      lat = loc ? Number(loc.lat) : (act && act.pointLat ? Number(act.pointLat)
+            : (spots.length ? Number(spots[0].lat) : 46.6046));
+      lng = loc ? Number(loc.lng) : (act && act.pointLng ? Number(act.pointLng)
+            : (spots.length ? Number(spots[0].lng) : 125.1568));
+    }
     var p = normLatLng(lat, lng) || { lat: 46.6046, lng: 125.1568 };
     MAP.lat = p.lat; MAP.lng = p.lng; MAP.z = 17; MAP.open = true;
     mapSync();
     /* 面板先收起来：地图是整屏不透明的一层，留着面板只会让它出现在
        无障碍树里（读屏两层一起念），视觉上也看不见 —— 和账号页一个道理。 */
     if (D.mask) D.mask.hidden = true;
+    /* 底下的整页（地址库）也要收 —— 它是整屏不透明的，留着会跟地图一起进无障碍树。 */
+    if (D.pg) D.pg.hidden = true;
     D.map.hidden = false;
     mapPaint();
     /* 首帧 clientWidth 可能还是 0（刚 hidden=false），下一帧再画一次 */
@@ -4324,13 +4752,26 @@
     /* 🔴 was 这个前提不能少：没有它，close() 里那次「顺带收地图」会把刚藏好的
        面具又点亮，面板就永远关不掉（✕ 和点空白都像没反应）。 */
     var was = MAP.open;
+    var from = MAP.from;
     MAP.open = false;
     MAP.drag = null;
+    MAP.forSpot = false;
     if (D && D.map) D.map.hidden = true;
+    /* 从地址库打开的地图，关掉要回到地址库页（面板先不露）。 */
+    if (from === 'spots' && D && D.pg && S.page === 'spots') D.pg.hidden = false;
     if (was && D && D.mask && S.page === 'sign') D.mask.hidden = false;
   }
 
   function mapUseHere() {
+    /* 地址库那一页打开的地图：结果写进草稿，回去接着改名字。 */
+    if (MAP.forSpot) {
+      S.spotDraft.lat = num6(MAP.lat);
+      S.spotDraft.lng = num6(MAP.lng);
+      mapClose();
+      if (S.page === 'spots') renderSpots();
+      showToast('填好了：' + S.spotDraft.lat + ', ' + S.spotDraft.lng);
+      return;
+    }
     var act = MAP.act;
     if (!act) return;
     S.inputs[act.id + ':lat'] = num6(MAP.lat);
