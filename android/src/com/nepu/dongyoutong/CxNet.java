@@ -99,10 +99,15 @@ public final class CxNet {
      *    是真接口给的 JSON，没有重新发明解析器的道理。
      */
     public static String dumpCookies() {
+        return dumpCookies(store());
+    }
+
+    /** 导出**指定**罐子。签到模块用自己那个罐子（CxJar.signStore），
+     *  这样切账号时清的是它自己的，学习页那份一动不动。 */
+    public static String dumpCookies(CookieStore store) {
         StringBuilder sb = new StringBuilder("[");
         int n = 0;
         try {
-            CookieStore store = store();
             if (store == null) return "[]";
             List<HttpCookie> all = store.getCookies();
             if (all == null) return "[]";
@@ -192,10 +197,14 @@ public final class CxNet {
      *    否则一条残缺 cookie 就等于「全部没还原」，看起来又像登录失效。
      */
     public static int loadCookies(String json) {
+        return loadCookies(json, store());
+    }
+
+    /** 把 JSON 还原进**指定**罐子（签到模块用自己那个）。 */
+    public static int loadCookies(String json, CookieStore store) {
         if (json == null || json.isEmpty()) return 0;
         int n = 0;
         try {
-            CookieStore store = store();
             if (store == null) return 0;
             JSONArray arr = new JSONArray(json);
             for (int i = 0; i < arr.length(); i++) {
@@ -231,8 +240,12 @@ public final class CxNet {
 
     /** 罐子里有没有登录态。看 UID —— 那是 `.chaoxing.com` 域上跨站有效的那份。 */
     public static boolean hasLogin() {
+        return hasLogin(store());
+    }
+
+    /** 这个罐子里有没有登录态。签到模块查自己那个。 */
+    public static boolean hasLogin(CookieStore store) {
         try {
-            CookieStore store = store();
             if (store == null) return false;
             List<HttpCookie> all = store.getCookies();
             if (all == null) return false;

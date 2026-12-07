@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
      * build_apk.py 校验 DongYouTong/ 版本标识与网页版本一致。
      *    改版本号时这里必须同步更新。
      */
-    public static final String UA_TAG = " DongYouTong/0.6.0-beta1";
+    public static final String UA_TAG = " DongYouTong/0.6.0-beta2";
 
     private WebView web;
     /** 后台登录（2026-11-30）。只在测试/关闭时需要整体收掉。 */
@@ -90,8 +90,13 @@ public class MainActivity extends Activity {
 
         // Cookie 由 HttpURLConnection 全局共享一份 —— 登录拿到的 JSESSIONID
         // 后续每个请求都要带上，否则教务系统一律当没登录。
-        java.net.CookieManager cm = new java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL);
-        java.net.CookieHandler.setDefault(cm);
+        //
+        // 2026-12-07：换成 CxJar。它本身还是那个「主罐子」（行为不变），
+        // 只是多带了一个**签到模块专用**的罐子，靠 ThreadLocal 分派 ——
+        // 否则签到模块给第二个账号签的时候要清共享罐子，
+        // 学习页的 UID/_uid 一起被清，那边就报「登录态过期」。
+        // 详见 CxJar 顶部的注释。
+        CxJar.install();
 
         themeMode = getPreferences(MODE_PRIVATE).getString("theme", "system");
         web = new WebView(this);

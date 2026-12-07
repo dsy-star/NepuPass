@@ -162,6 +162,57 @@ public class NativeBridge {
     }
 
     /**
+     * 签到模块专用的请求通道：除了 cookie 用**另一个罐子**，其余完全一样。
+     *
+     * ================================================================
+     * 🔴 为什么要单独一条通道（2026-12-07）
+     * ================================================================
+     * 签到模块要「给第二个账号签」，那就得让请求带上第二个账号的 cookie。
+     * 而 `HttpURLConnection` 只有 `CookieHandler.getDefault()` 一个取 cookie 的地方，
+     * 所以以前的做法是：把共享罐子里学习通那几十条清掉、灌进别人的
+     * （`cxClearCookies` + `cxLoadCookies`）。
+     *
+     * 清的正是**学习页也在用**的那个罐子 —— 于是学习页下一次请求就被当成没登录，
+     * 界面写「登录态过期」，而它自己后台扫描又会把主账号的 cookie 灌回去，
+     * 反过来把签到这边顶掉。两边互相踩，谁报错看谁先发请求。
+     *
+     * 现在：CxJar 里有两份罐子，`enterSign()` 之后这条线程上的 `get/put`
+     * 全部落在签到那一份上，学习页那一份**字节不动**。签完 `exitSign()`。
+     * 之所以必须在这条线程里包住整个 doReq：cookie 的读（发请求前）
+     * 和写（收到 Set-Cookie 后）都在 `getResponseCode()` 那一段完成。
+     */
+    @JavascriptInterface
+    public void signReq2(final int id, final String method, final String path,
+                         final String body, final String referer, final String headersJson) {
+        pool.execute(new Runnable() {
+            @Override
+            public void run() {
+                String text;
+                CxJar.enterSign();
+                try {
+                    text = doReq(method, path, body, referer, headersJson);
+                } catch (Throwable t) {
+                    text = fail(String.valueOf(t));
+                } finally {
+                    // 🔴 必须在 finally 里：catch 漏了的话这条池线程会一直带着
+                    //    「这是签到请求」的标记，下一个用它的普通请求就会
+                    //    带着别人的 cookie 出去 —— 串号且不报错。
+                    CxJar.exitSign();
+                }
+                final String json = text;
+                web.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        web.evaluateJavascript(
+                                "window.__nativeDone(" + id + "," + JSONObject.quote(json) + ")",
+                                null);
+                    }
+                });
+            }
+        });
+    }
+
+    /**
      * 原生定时器：到点回调网页里的 `window.__bgWake(id)`。
      *
      * 🔴 为什么非要有这一个（2026-11-16，用户第八次报「学习通还是没法后台检查」）：
@@ -577,6 +628,10 @@ public class NativeBridge {
                 + (token == null ? "" : token);
         if (!allowedRequestUrl(url)) return NOT_CONFIGURED;
         HttpURLConnection c = null;
+        /* 🔴 这条请求是「用某个账号的身份传一张图」，cookie 必须取签到罐子，
+           否则会拿「学习」页那个账号的去传 —— 传上去的图归别人，
+           服务端不报错，签到的时候才发现 objectId 不认。 */
+        CxJar.enterSign();
         try {
             byte[] jpeg = Base64.decode(base64Jpeg == null ? "" : base64Jpeg, Base64.DEFAULT);
             if (jpeg.length == 0) return "{\"status\":0,\"body\":\"图片是空的\"}";
@@ -619,6 +674,8 @@ public class NativeBridge {
         } catch (Throwable t) {
             return "{\"status\":0,\"body\":" + JSONObject.quote(String.valueOf(t.getMessage())) + "}";
         } finally {
+            /* 上传也在签到罐子里发（见上面 enterSign），收尾必须还回去。 */
+            CxJar.exitSign();
             if (c != null) c.disconnect();
         }
     }
@@ -729,6 +786,64 @@ public class NativeBridge {
             return n;
         } catch (Throwable t) {
             return 0;
+        }
+    }
+
+    /**
+     * 签到模块那份罐子里的 cookie（不是学习页那份）。
+     *
+     * 这一组四个方法（dump / load / clear / hasLogin）和上面那一组同名的
+     * 唯一的区别就是「摸哪一个罐子」：这些摸 `CxJar` 里的 signStore，
+     * 那些摸主罐子。签到模块切账号只动自己那份。
+     */
+    @JavascriptInterface
+    public String cxSignDumpCookies() {
+        try {
+            return CxNet.dumpCookies(CxJar.signStore());
+        } catch (Throwable t) {
+            return "[]";
+        }
+    }
+
+    @JavascriptInterface
+    public int cxSignLoadCookies(String json) {
+        try {
+            return CxNet.loadCookies(json, CxJar.signStore());
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** 只清签到罐子里 `*.chaoxing.com` 那些。返回清掉的条数。 */
+    @JavascriptInterface
+    public int cxSignClearCookies() {
+        try {
+            java.net.CookieStore store = CxJar.signStore();
+            if (store == null) return 0;
+            int n = 0;
+            for (java.net.URI u
+                    : new java.util.ArrayList<java.net.URI>(store.getURIs())) {
+                for (java.net.HttpCookie ck
+                        : new java.util.ArrayList<java.net.HttpCookie>(store.get(u))) {
+                    String dom = ck.getDomain();
+                    if (dom != null && dom.endsWith("chaoxing.com")) {
+                        store.remove(u, ck);
+                        n++;
+                    }
+                }
+            }
+            return n;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean cxSignHasLogin() {
+        try {
+            return CxNet.hasLogin(CxJar.signStore());
+        } catch (Throwable t) {
+            return false;
         }
     }
 

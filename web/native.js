@@ -3557,6 +3557,49 @@
     });
   }
 
+  /**
+   * 签到模块专用的请求：cookie 用**另一个罐子**（CxJar 的 signStore），
+   * 其余（限流、超时、UA、错误形状）和 cxHttp 完全一样。
+   *
+   * ================================================================
+   * 🔴 为什么非要有这一条（2026-12-07，用户报「切账号后学习页掉登录」）
+   * ================================================================
+   * 学习页和签到模块原本共用 `CookieHandler.getDefault()` 那一个罐子。
+   * 签到模块要「给第二个账号签」，就得把罐子里学习通那几十条清掉换成别人的 ——
+   * 清的是共享的，学习页于是被当成没登录，界面写「登录态过期」。
+   *
+   * 现在 signReq2 在这条线程上标记「这是签到请求」，cookie 读写都落到
+   * 签到专用罐子（CxJar），学习页那份一个字节都不动。
+   *
+   * 限流水位 `cxLastReqAt` 是**共用**的：不管给谁签，学习通看到的都是
+   * 同一台手机、同一个 IP 在打它的接口。分开算等于把频率翻倍。
+   */
+  function cxSignHttp(method, url, body, referer, headers) {
+    return new Promise(function (resolve, reject) {
+      var wait = CX_REQ_GAP - (Date.now() - cxLastReqAt);
+      if (wait < 0) wait = 0;
+      cxWait(wait).then(function () {
+        var id = ++seq;
+        cxLastReqAt = Date.now();
+        waiting[id] = { resolve: resolve, reject: reject };
+        try {
+          if (window.Android && typeof Android.signReq2 === 'function') {
+            Android.signReq2(id, method, url, body || '', referer || '',
+                             headers ? JSON.stringify(headers) : '');
+          } else {
+            /* 老版本原生层没有 signReq2（网页版、或者装了旧 APK）——
+               退回共享罐子。宁可两边共用一个罐子，也不要整个功能不可用。 */
+            Android.req2(id, method, url, body || '', referer || '',
+                         headers ? JSON.stringify(headers) : '');
+          }
+        } catch (e) {
+          delete waiting[id];
+          reject(new Error('原生请求失败：' + e));
+        }
+      });
+    });
+  }
+
   // ---------------------------------------------------------- 纯函数（可对拍）
 
   /** 「还剩 2 小时 10 分钟」→ 绝对截止时间（unix 秒）。
@@ -4245,8 +4288,11 @@
     return true;
   }
 
-  async function cxCourses() {
-    var r = await cxHttp('GET', CXS.COURSE_API, '', CXS.COURSE_REF);
+  /* `send` 可选：签到模块要「按签到罐子的身份」拿课程列表（多账号），
+     传 cxSignHttp 进来即可。不传就用共享罐子（学习页那条路）。 */
+  async function cxCourses(send) {
+    var go = typeof send === 'function' ? send : cxHttp;
+    var r = await go('GET', CXS.COURSE_API, '', CXS.COURSE_REF);
     cxStatusOk(r, '课程列表');
     var t = String((r && r.body) || '');
     if (!t.replace(/\s+/g, '')) throw cxErr('课程列表是空的 —— 登录态可能失效了', 'auth');
@@ -8768,6 +8814,8 @@
    */
   NativeApi._sign = {
     http: cxHttp,
+    /* 签到专用通道（cookie 独立罐子）。cxsign.js 里所有请求都走它。 */
+    signHttp: cxSignHttp,
     courses: cxCourses,
     relink: cxAutoRelink,
     sleep: cxWait,

@@ -104,6 +104,10 @@
     CLOUD_TOKEN: 'https://pan-yz.chaoxing.com/api/token/uservalid',
     /* 人脸照片的看图地址（只给人看，不下载） */
     FACE_IMG: 'https://p.cldisk.com/star4/%s/origin.jpg',
+    /* 课程页（活动列表的 referer）。学习通按 referer 判来源，用接口根域名当
+       referer 它照样回 200，但回的是「参数传递不正确」那种空壳 —— 表面上
+       一切正常，列表永远是空的。照抄 native.js 的拼法。 */
+    COURSE_PAGE: 'https://mooc1.chaoxing.com/visit/stucoursemiddle',
     /* Referer 基线（学习通自己的移动端页面） */
     REF: 'https://mobilelearn.chaoxing.com/'
   };
@@ -126,11 +130,15 @@
      超过这个窗口的签到，服务端本来就会回「下次早点哦」，列出来只会让人白点。 */
   var ACT_AVAIL_MS = 20 * 60 * 1000;
 
-  /* 一次最多扫几门课。每门课一个请求、全局限流 0.45 秒 ⇒ 12 门约 5 秒。
-     扫全部三十多门要等到十几秒，而这个面板是「现在有没有签到要签」的地方，
-     等太久反而没人用。剩下的课用「学习」页那份全量扫描看。 */
-  var MAX_COURSE = 12;
+  /* 一次最多列几条活动（列表长度，不是扫描范围）。 */
   var MAX_ACT = 24;
+
+  /* 🔴 2026-12-07：这里原来写的是 `MAX_COURSE = 12`，理由是「一门课一个请求、
+     全局限流 0.45 秒，12 门约 5 秒」。后果是**新发布的签到查不到** ——
+     用户的签到开在第 20 门课上，前 12 门里当然没有，面板写「现在没有可以签的签到」，
+     而「学习」页那份全量扫描能看到。用户只看得到「查不到」，看不到我的取舍。
+     现在扫全部课程：多花几秒，换「一定找得到」。 */
+  var MAX_COURSE = 60;
 
   /* 位置随机偏移（参考实现的 randomRange）：正常 ±0.00005，撞过一次
      「不在范围内」之后收紧到 ±0.00001 —— 宁可原地不动也别再飘出去。 */
@@ -150,6 +158,15 @@
      这里只记「上次选的是哪个」，丢了不影响）。 */
   var LS_ACCT = 'cx.sign.acct';
 
+  /* 常用位置（「选位置」用的那几个点，2026-12-07）。存 name/lat/lng/addr 四条，
+     **不加密**：它就是「三教 305」这种公开地点，不是凭据。
+     🔴 为什么不做地图选点：工程没有 Gradle，请求闸只放行 chaoxing 那几个域，
+        而参考仓库的选点靠百度地图 SDK（`LocationClient` + `MapView` + 逆地理
+        编码，见 components/FavoriteLocationSettingComponent.kt）—— 搬不进来。
+        这里换成人自己存几个点，点一下就填好：教室就这么几间，存一次用一学期。 */
+  var LS_SPOT = 'cx.sign.spots';
+  var MAX_SPOT = 8;
+
   /* ==================================================================
    * 二、状态
    * ================================================================== */
@@ -159,10 +176,10 @@
     busy: false,
 
     /* 账号（多账号）。`accounts` 是完整表，`acctId` 是当前选中的那个。
-       表存在 CredStore 的加密字段里，`mainCookies` 是「项目主账号」的罐子快照。 */
+       表存在 CredStore 的加密字段里，每个账号自带它那份 cookie ——
+       签到请求走的是**签到专用罐子**（CxJar），碰不到「学习」页那份。 */
     accounts: [],
     acctId: '',
-    mainCookies: '',        // 进模块时 dump 的那个罐子，退出/每次切账号都要还回去
     loaded: false,          // 账号表读过了没有
 
     who: null,              // 当前账号的身份 {puid, name, fid, uname, clientId, at}
@@ -171,6 +188,7 @@
     acts: [],
     scanAt: 0,
     scanMsg: '',
+    scanFail: '',
     opened: {},             // aid → true：哪一条是展开的
     inputs: {},             // 'aid:field' → 用户填的值
     notes: [],              // [{at, title, msg, kind}] 最近的结果，最多 8 条
@@ -182,6 +200,7 @@
     draft: { phone: '', pwd: '' },   // 登录表单
     loginBusy: false,
     loginMsg: '',
+    pgMsg: '',
 
     /* 签到过程中的「等用户」状态 */
     wait: null,             // {aid, kind:'captcha'|'photo'} 表示正在等用户操作
@@ -241,6 +260,40 @@
 
   function rand(span) { return (Math.random() * 2 - 1) * span; }
 
+  /** 两点之间多少米（球面距离，够判断「在不在签到范围里」）。
+   *  用 haversine 而不是「度数差乘 111320」：后者在东经 125 度上东西向会差 1.7%，
+   *  范围只有几十米的时候，1.7% 正好是「差一点点」和「差很多」的分界。 */
+  function distM(lat1, lng1, lat2, lng2) {
+    var R = 6371000;
+    var rad = Math.PI / 180;
+    var dLat = (lat2 - lat1) * rad;
+    var dLng = (lng2 - lng1) * rad;
+    var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+  }
+
+  /* 常用位置：名单存在 localStorage，读写都容错（存不下不影响签到）。 */
+  function spotsLoad() {
+    try {
+      var a = JSON.parse(String(localStorage.getItem(LS_SPOT) || '[]'));
+      if (!a || !a.length) return [];
+      var out = [];
+      for (var i = 0; i < a.length; i++) {
+        var s = a[i] || {};
+        var lat = trim(s.lat), lng = trim(s.lng);
+        if (!lat || !lng) continue;
+        out.push({ name: trim(s.name) || '位置', lat: lat, lng: lng, addr: trim(s.addr) || trim(s.name) });
+      }
+      return out.slice(0, MAX_SPOT);
+    } catch (e) { return []; }
+  }
+
+  function spotsSave(list) {
+    try { localStorage.setItem(LS_SPOT, JSON.stringify((list || []).slice(0, MAX_SPOT))); }
+    catch (e) { /* 存不下就算了，这一次仍然用得上 */ }
+  }
+
   /** pairs → application/x-www-form-urlencoded。
    *  值为 null / undefined 的那一项**整条不出现** —— enc2、validate 就是靠这个
    *  做到「有才带、没有就不带」（参考实现里 addEnc2Parameter 也是这个语义）。 */
@@ -290,7 +343,11 @@
    * ================================================================== */
 
   function http(method, url, body, referer, headers) {
-    return N.http(method, url, body || '', referer || '', headers || {})
+    /* 🔴 走 signHttp（cookie 用签到专用罐子），不是 http。
+       两条通道唯一的区别就是「摸哪个罐子」：这条不碰「学习」页那份。
+       老 APK 没有 signReq2 时 signHttp 会自己退回共享罐子。 */
+    var send = (N && N.signHttp) || N.http;
+    return send(method, url, body || '', referer || '', headers || {})
       .then(function (r) { return r || { status: 0, body: '', url: url }; });
   }
 
@@ -522,10 +579,21 @@
   function parseActives(j, course, now) {
     var out = [];
     var rows = (j && j.data && j.data.activeList) || [];
-    /* 🔴 这里和下面 Activity 的时间字段都是「秒」，跟 Date.now() 差三个数量级。
-       写成 Date.now() 的后果不是报错，是 `start + 20min <= now` 恒成立、
-       于是每一条活动都被静默丢掉 —— 面板永远显示「现在没有可以签的签到」。 */
-    var t0 = now || nowSec();
+    /* ================================================================
+     * 🔴 时间单位（2026-12-07 修，这是一条真的「查不到签到」）
+     * ================================================================
+     * activelist 里 `startTime` / `endTime` 是**毫秒**（13 位，形如 1733560000000）。
+     * 证据两处：
+     *   · 参考实现 ChaoxingActivityHelper：
+     *       `AVAILABLE_INTERVAL = 20.minutes.inWholeMilliseconds`
+     *       `activity.getLong("startTime") + AVAILABLE_INTERVAL > System.currentTimeMillis()`
+     *   · 本项目 `web/native.js` 的 `cxMsToSec(v)`：`Math.floor(v/1000)`，就是干这个的。
+     *
+     * 这里以前把 `start`（毫秒）和 `nowSec()`（秒）直接比，`start + 20 分钟`
+     * 永远远大于「现在」，条件永不成立 ⇒ **过滤等于没写**，把几百年前结束的
+     * 活动也算了「可签」。现在按毫秒比；对外仍统一换算成**秒**（`leftText`、
+     * `paint` 和面板上「还剩几分」都按秒算）。 */
+    var nowMs = (now || nowSec()) * 1000;
     for (var i = 0; i < rows.length; i++) {
       var a = rows[i];
       if (!a || typeof a !== 'object') continue;
@@ -533,10 +601,11 @@
       if (!(type === 2 || type === 74)) continue;
       if (String(a.status) !== '1') continue;
       var start = Number(a.startTime) || 0;
-      if (!start || start + ACT_AVAIL_MS <= t0) continue;
+      if (!start || start + ACT_AVAIL_MS <= nowMs) continue;
       var aid = trim(a.id);
       if (!aid) continue;
       var s = SIGNS[trim(a.otherId)] || { k: 'other', n: '活动', tip: '这个形式暂不支持。' };
+      var end = Number(a.endTime) || 0;
       out.push({
         id: aid,
         title: trim(a.nameOne) || '签到',
@@ -549,8 +618,8 @@
         kindName: s.n,
         tip: s.tip,
         state: trim(a.nameTwo),
-        startAt: start,
-        endAt: Number(a.endTime) || 0,
+        startAt: Math.floor(start / 1000),          // 秒
+        endAt: end ? Math.floor(end / 1000) : 0,    // 秒
         /* 🔴 ext 是新增链路唯一的新参数，丢了它 preSign 会回「校验失败」。 */
         ext: a.ext
       });
@@ -567,7 +636,10 @@
       ['showNotStartedActive', '0'],
       ['_', String(Date.now())]
     ]);
-    return http('GET', url, '', K.REF, { 'X-Requested-With': 'XMLHttpRequest' })
+    var referer = K.COURSE_PAGE + '?courseid=' + course.courseId
+                + '&clazzid=' + course.classId
+                + '&cpi=' + (course.cpi == null ? '' : course.cpi);
+    return http('GET', url, '', referer, { 'X-Requested-With': 'XMLHttpRequest' })
       .then(function (r) {
         var t = String(r.body || '');
         if (!t) return [];
@@ -576,19 +648,25 @@
           /* 不是 JSON 只有两种可能：被踢回登录页（auth），或者接口改版（parse）。
              认不出登录页就说「改版了」是假话 —— 用户会去等更新，而该做的是重连。 */
           if (/用户登录|passport2|请先登录/i.test(t)) {
-            var e = mk('学习通的登录态过期了，回「学习」页点「重新连接」', 'auth');
+            var e = mk('这个账号的登录态过期了 —— 去「账号」里重新登录一次', 'auth');
             throw e;
           }
           throw mk('活动列表不是 JSON（' + mdText(r) + '）', 'parse');
         }
         if (!(j.result === 1 || j.result === '1' || j.result === true)) {
-          /* 单门课读不到不该让整个面板红掉：返回空，让别的课照常列出来。 */
+          /* 单门课读不到不该让整个面板红掉：返回空，让别的课照常列出来。
+             但也不能一声不响 —— 服务端在这种时候会回 errorMsg（常见的是
+             「参数传递不正确」），把它记下来，扫完在面板底部提一句。
+             否则用户看到的就是「什么也没查到」，而真相是「一门都没问对」。 */
+          var m0 = trim(j.errorMsg) || trim(j.msg) || ('result=' + String(j.result));
+          if (!S.scanFail) S.scanFail = m0;
           return [];
         }
         return parseActives(j, course, nowSec());
       })
       .catch(function (e) {
         if (e && e.kind === 'auth') throw e;      // 登录态没了：整块停
+        if (!S.scanFail) S.scanFail = msgOf(e);
         return [];                                 // 这门课读不到就算了
       });
   }
@@ -644,7 +722,9 @@
                   trim(m.accountInfo && m.accountInfo.imAccount && m.accountInfo.imAccount.clientId),
         at: nowSec()
       };
-      saveWho(w);
+      /* 🔴 这里以前无条件 saveWho(w)：那个缓存是**全局**的，给马京奥取一次身份，
+         主账号下次建记录时就可能叫马京奥。身份属于账号记录，存回去由调用方做；
+         全局那份只留给「主账号」用（见下面的 saveWho 调用点）。 */
       return w;
     });
   }
@@ -662,36 +742,83 @@
    * ==================================================================
    *
    * 一个反直觉但必须看清的事实：**签到请求带的是 cookie，不是账号名**。
-   * 学习通那个 java.net 罐子是**全进程一个**（NativeBridge.doReq 用它），
-   * 所以「给别的账号签」只有一条路：把罐子换成那个账号的 cookie。
+   * 所以「给别的账号签」只有一条路：让请求带上那个账号的 cookie。
    *
-   * 于是每次操作都要「切过去 → 干完 → 把罐子还回去」：
-   *   · 主账号（「学习」页用的那个）的 cookie 存在 `S.mainCookies`，进模块时快照一次；
-   *   · 别的账号的 cookie 存在账号记录里，用完 dump 回去（cookie 会滚动更新，
-   *     不存回去下一次就是过期的）；
-   *   · 切罐子 = `Android.cxClearCookies()`（只清 chaoxing 域）+ `Android.cxLoadCookies(json)`。
+   * ================================================================
+   * 🔴 2026-12-07 改：这里用的是**签到专用的第二个罐子**
+   * ================================================================
+   * 原来签到模块和「学习」页共用 `CookieHandler.getDefault()` 那一个罐子
+   * （`NativeBridge.doReq` 用它），于是每次给第二个账号签，都得把罐子里
+   * 学习通那几十条清掉换成别人的 —— 清的是共享的，**「学习」页当场被当成
+   * 没登录**，界面写「登录态过期」；它的后台扫描又会把主账号灌回去，
+   * 反过来把签到这边顶掉。两边互相踩，谁先发请求谁报错。
    *
-   * 🔴 不碰 native.js 的 cxRestore / cxPersist：那两条带 `CX_RESTORED` 一次性标志，
-   *    被这里用一次，「学习」页就会以为 cookie 已经还原过，之后永远不再还原。
+   * 现在原生层（CxJar）里有两份罐子，`signReq2` 这条通道读写的是签到那份，
+   * 「学习」页那份一个字节都不动。于是这里：
+   *   · 切账号 = 把记录里的 cookie 灌进签到罐子（`cxSignClearCookies` + `cxSignLoadCookies`）；
+   *   · 干完 = 把签到罐子导回来存进记录（cookie 会滚动更新，不存回去下次就是过期的）；
+   *   · 再也不需要「干完还给主账号」那一步 —— 没有共享的东西要还。
+   *
+   * 「学习」页那个账号：只做**一次性**的只读拷贝（`Android.cxDumpCookies()`，
+   * 只是读，不写），拷成一个普通账号记录之后两边就各过各的。以后再登录、
+   * 再切换，都只动签到罐子。
+   *
+   * 🔴 仍然不碰 native.js 的 cxRestore / cxPersist：那两条带 `CX_RESTORED`
+   *    一次性标志，被这里用一次，「学习」页就会以为 cookie 已经还原过。
    */
 
-  var MAIN_ID = '_main';       // 项目主账号（「学习」页用的那个）的固定 id
+  var MAIN_ID = '_main';       // 从「学习」页拷过来的那个账号（一次性快照）
 
   function newAcctId() {
     return 'a' + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36);
   }
 
+  /** 签到罐子里的 cookie。 */
   function dumpCookies() {
+    try {
+      if (typeof window.Android.cxSignDumpCookies === 'function') {
+        return String(window.Android.cxSignDumpCookies() || '[]');
+      }
+    } catch (e) { /* 老 APK 没有这条：下面退回主罐子 */ }
     try { return String(window.Android.cxDumpCookies() || '[]'); } catch (e) { return '[]'; }
   }
 
-  /** 把罐子换成 json 里那份：先清学习通域，再灌。返回清掉的条数。 */
+  /**
+   * 「学习」页那个罐子里的 cookie。**只读**，用来做一次性拷贝。
+   *
+   * 两级来源：
+   *   ① 现在内存里那份（`cxDumpCookies`）；
+   *   ② 内存里还是空的（用户可能压根没进过「学习」页，cookie 还躺在
+   *      CredStore 里没还原），这时读落盘那份。
+   * 两级都只**读**，一个字节都不往「学习」页那边写 —— 这是这次改造的核心：
+   * 签到罐子的存在感只在自己这边，关掉面板之后两边互不相识。
+   */
+  function dumpStudyCookies() {
+    var live = '[]';
+    try { live = String(window.Android.cxDumpCookies() || '[]'); } catch (e) { live = '[]'; }
+    if (live && live !== '[]' && live.indexOf('"UID"') >= 0) return live;
+    try {
+      var disk = String(window.Android.cxLoad() || '');
+      if (disk && disk !== '[]') return disk;
+    } catch (e) { /* 落盘那份读不出来就只好用内存里那份 */ }
+    return live;
+  }
+
+  /** 把签到罐子换成 json 里那份：先清学习通域，再灌。返回清掉的条数。 */
   function pourCookies(json) {
     var cleared = 0;
-    try { cleared = Number(window.Android.cxClearCookies() || 0); } catch (e) { cleared = 0; }
+    var canSign = false;
+    try { canSign = typeof window.Android.cxSignClearCookies === 'function'; } catch (e) { canSign = false; }
+    try {
+      cleared = Number((canSign ? window.Android.cxSignClearCookies()
+                                : window.Android.cxClearCookies()) || 0);
+    } catch (e) { cleared = 0; }
     var s = String(json || '');
     if (!s || s === '[]') return cleared;
-    try { window.Android.cxLoadCookies(s); } catch (e) { /* 灌不进去就当没登录 */ }
+    try {
+      if (canSign) window.Android.cxSignLoadCookies(s);
+      else window.Android.cxLoadCookies(s);
+    } catch (e) { /* 灌不进去就当没登录 */ }
     return cleared;
   }
 
@@ -712,6 +839,14 @@
     }
     a.cookies = String(a.cookies || '');
     a.at = Number(a.at) || 0;
+    /* 两个标记只对从「学习」页拷来那份有意义：
+       `main` = 它是拷贝来的，`seeded` = 已经拷过了（不再拷第二次）。
+       `seedConflict` / `jarUid` 是「这罐 cookie 属于谁」的账：
+       前者记「学习页那次对不上的人」，后者记「cookie 里的 _uid」。 */
+    a.main = a.id === MAIN_ID || !!a.main;
+    a.seeded = !!a.seeded;
+    a.seedConflict = trim(a.seedConflict);
+    a.jarUid = trim(a.jarUid);
     return a;
   }
 
@@ -754,6 +889,27 @@
     return null;
   }
 
+  /** 一罐 cookie 到底属于谁。
+   *
+   *  学习通在 `.chaoxing.com` 域下写 `_uid`（= puid）和 `UID`，两者都在任何
+   *  一次请求后就有。这是**唯一**能不联网就核对「这份 cookie 是谁的」的办法 ——
+   *  「主账号变成马京奥」那个 bug 就是因为只认账号记录里的名字，没认这份 cookie。
+   *  解析失败返回 ''，调用方当成「不知道」处理，不要当成「不匹配」。 */
+  function jarUid(json) {
+    try {
+      var a = JSON.parse(String(json || '[]'));
+      if (!a || !a.length) return '';
+      var uid = '', u = '';
+      for (var i = 0; i < a.length; i++) {
+        var c = a[i];
+        if (!c || !c.name) continue;
+        if (c.name === '_uid') uid = trim(c.value);
+        else if (c.name === 'UID') u = trim(c.value);
+      }
+      return uid || u;
+    } catch (e) { return ''; }
+  }
+
   function mainAcct() { return acctById(MAIN_ID); }
 
   /** 当前选中的账号；一个都没有就 null。 */
@@ -778,27 +934,49 @@
   }
 
   /**
-   * 把主账号建到账号表里（幂等）。
+   * 把「学习」页那个账号拷成这里的一个普通账号（只拷一次）。
+   *
+   * ================================================================
+   * 🔴 为什么只拷一次、而且只读
+   * ================================================================
+   * 用户 2026-12-07 的原话：「把签到的这个登录状态单独隔离出来，
+   * 不走之前的那个学习里的学习通账号」。所以这里**只做一次只读拷贝**
+   * （`Android.cxDumpCookies()` 只读主罐子，一个字都不写），拷完就是
+   * 一份独立的 cookie 存在账号记录里，之后登录、刷新、切账号全部只动
+   * 签到罐子 —— 「学习」页那份再也不会被碰。
+   *
+   * `seeded` 标记的意义：拷过就不再拷第二次。否则用户在「学习」页重新登录
+   * 之后，这里又悄悄把新 cookie 拉过来，等于「还是在走那个账号」。
    *
    * 它没有 phone/pwd —— 主账号的密码在东油通自己的 `cx.pwd` 里，不往这儿抄。
-   * `cookies` 也不存：主账号的罐子由 `S.mainCookies` 代表，永远是进模块时那一刻的快照。
    */
   function ensureMain() {
-    if (mainAcct()) return mainAcct();
+    var a = mainAcct();
+    if (a) {
+      seedMain(a);
+      auditMain(a);
+      return a;
+    }
     var logged = false;
-    try { logged = !!window.Android.cxHasLogin(); } catch (e) { logged = false; }
+    try { logged = dumpStudyCookies() !== '[]'; } catch (e) { logged = false; }
     if (!logged) return null;
+    /* 建 `_main` 时**先认 cookie 里的 `_uid`**。那个全局身份缓存（loadWho）
+       记的是「最后一次取身份的人」—— 最后一个取身份的要是马京奥，主账号就
+       会顶着杜世一的 cookie 叫马京奥，签到签成别人。缓存只在身份对得上时
+       用来补名字/fid。 */
     var w = loadWho() || {};
-    var a = normalizeAcct({
+    var juid = jarUid(dumpStudyCookies());
+    var same = !!(juid && w.puid && juid === w.puid);
+    a = normalizeAcct({
       id: MAIN_ID,
       main: true,
       phone: '',
       pwd: '',
-      puid: w.puid || '',
-      name: w.name || '东油通主账号',
-      fid: w.fid || '',
-      uname: w.uname || '',
-      clientId: w.clientId || '',
+      puid: juid || w.puid || '',
+      name: same ? (w.name || '东油通主账号') : '东油通主账号',
+      fid: same ? (w.fid || '') : '',
+      uname: same ? (w.uname || '') : '',
+      clientId: same ? (w.clientId || '') : '',
       deviceCode: '',        // 空 = 用本机默认设备码（CxSign.deviceCode）
       faceObjectId: '',
       faceImages: [],
@@ -806,6 +984,104 @@
       at: nowSec()
     });
     S.accounts.unshift(a);
+    seedMain(a);
+    return a;
+  }
+
+  /**
+   * 体检 `_main`：手里这份 cookie 到底是不是这个账号的。
+   *
+   * 旧版本只认账号记录里的名字、不认 cookie，加上罐子还是共享的，于是出现过
+   * 「主账号是杜世一，第二天打开变成马京奥」—— 记录写着一个人，罐子里是另一个人。
+   * 升级上来的记录不会自己好，所以每次打开都对一次账：
+   *   · cookie 的 `_uid` == puid                 → 一致，清掉警告；
+   *   · 对不上，但「学习」页那罐正好是 puid       → 用「学习」页那份换掉；
+   *   · 都对不上                                  → 留着不动，标 seedConflict，
+   *                                                让人去账号页填手机号密码重新登录。
+   */
+  function auditMain(a) {
+    if (!a || !a.main) return a;
+    var juid = jarUid(a.cookies);
+    if (!juid) return a;
+
+    if (a.puid && juid === a.puid) { a.jarUid = ''; a.seedConflict = ''; return a; }
+    if (!a.puid) { a.puid = juid; a.jarUid = ''; a.seedConflict = ''; accountsSave(); return a; }
+
+    var study = jarUid(dumpStudyCookies());
+    if (study && study === a.puid) {
+      var jar = dumpStudyCookies();
+      if (jar && jar !== '[]') {
+        a.cookies = jar;
+        a.jarUid = '';
+        a.seedConflict = '';
+        a.seeded = true;
+        a.at = nowSec();
+        accountsSave();
+        return a;
+      }
+    }
+    a.jarUid = juid;
+    if (study && study !== a.puid) a.seedConflict = study;
+    accountsSave();
+    return a;
+  }
+
+  /**
+   * 提交前最后一道闸：罐子里的人，必须是这次要用的那个 puid。
+   *
+   * 为什么要有这道闸：签到请求里 `uid` 是我们自己填的，服务端按 cookie 认人、
+   * 按 uid 记账。两者不一致时**不会报错**，只会把这一笔记到 cookie 那个人头上
+   * ——「主账号变成马京奥」的伤害就发生在这一步。
+   *
+   * 判据分两步，先软后硬：
+   *   ① 免费的那步：cookie 里的 `_uid` / `UID`。对得上就放行，对不上先别急；
+   *   ② 权威那步：拿这罐 cookie 去问一次「我是谁」（`fetchWho`，免费接口）。
+   *      它说的人 == 记录里的 puid，说明是我们读 cookie 读错了，放行；
+   *      它说的是别人，才拦。**只在 ① 对不上时才多发这一个请求**，
+   *      而且读不到 `_uid`（罐子空 / 字段改了）时压根不问 —— 不知道 ≠ 不匹配。
+   */
+  function verifyJar(who) {
+    if (!who || !who.puid) return Promise.resolve();
+    var juid = jarUid(dumpCookies());
+    if (!juid || juid === String(who.puid)) return Promise.resolve();
+    return fetchWho().then(function (w) {
+      if (String(w.puid) === String(who.puid)) return;   // 我们读错了，放行
+      throw mk('这个账号现在带着的是 ' + (w.name || '另一个账号') + '（puid ' + w.puid +
+               '）的登录态，不是 ' + (who.name || '这个账号') +
+               ' —— 在「账号」里重新登录一次再签', 'auth');
+    }, function () {
+      /* 取身份也失败（网络/接口变了）：读不准就不拦，让人自己看着办。 */
+    });
+  }
+
+  /** 一次性只读拷贝：「学习」页的 cookie → 这个账号记录。
+   *
+   *  🔴 这里有一条「不覆盖」的闸：**cookie 里的 `_uid` 必须是这个账号的 puid**。
+   *  以前没有这道闸，「学习」页换成谁，`_main` 就被灌成谁 —— 主账号过一夜
+   *  变成马京奥，就是这么来的（记录里的名字还是杜世一，签到签成马京奥）。
+   */
+  function seedMain(a) {
+    if (!a || !a.main) return a;
+    if (a.seeded && !a.seedConflict) return a;
+    var jar = dumpStudyCookies();
+    var juid = jarUid(jar);
+    if (!jar || jar === '[]') { a.seeded = true; accountsSave(); return a; }
+
+    if (a.puid && juid && juid !== a.puid) {
+      /* 「学习」页现在是另一个人。不拷 —— 拷了就等于把这个账号的登录态
+         换成别人的，而且服务端不会报错。 */
+      a.seedConflict = juid;
+      a.seeded = true;
+      accountsSave();
+      return a;
+    }
+
+    a.cookies = jar;
+    if (!a.puid && juid) a.puid = juid;   // 没记身份时，认 cookie 里的那个人
+    a.jarUid = juid;
+    a.seeded = true;
+    a.seedConflict = '';
+    a.at = nowSec();
     accountsSave();
     return a;
   }
@@ -816,24 +1092,33 @@
     return deviceCode();
   }
 
-  /** 把罐子换成这个账号的。 */
+  /** 把签到罐子换成这个账号的。（所有人的走法一样 —— 包括 `_main`。） */
   function switchTo(acct) {
     if (!acct) return;
-    if (acct.id === MAIN_ID) { pourCookies(S.mainCookies || dumpCookies()); return; }
+    if (acct.main) seedMain(acct);
     pourCookies(acct.cookies);
+    /* 灌完立刻核对一遍「这罐子是谁的」，对不上就在账号页面上写出来。
+       不拦操作（拦了会让人卡住），但绝不静默。 */
+    var juid = jarUid(acct.cookies);
+    if (juid && acct.puid && juid !== acct.puid) acct.jarUid = juid;
+    else if (juid) acct.jarUid = '';
   }
 
-  /** 把罐子里现在的 cookie 收回到账号记录（cookie 会滚动更新，不收就等于用旧的）。 */
+  /** 把签到罐子里现在的 cookie 收回到账号记录（cookie 会滚动更新，不收就等于用旧的）。 */
   function syncCookies(acct) {
     if (!acct) return;
-    if (acct.id === MAIN_ID) { S.mainCookies = dumpCookies(); return; }
     acct.cookies = dumpCookies();
+    var juid = jarUid(acct.cookies);
+    if (juid) acct.jarUid = (acct.puid && juid !== acct.puid) ? juid : '';
     acct.at = nowSec();
     accountsSave();
   }
 
   /**
-   * 在某个账号的罐子里跑一段异步逻辑，跑完把罐子还给主账号。
+   * 在某个账号的罐子里跑一段异步逻辑。
+   *
+   * 🔴 干完不需要「还给主账号」—— 签到罐子是自己的，没有共享的东西要还。
+   *    留下来的那份就是最后操作过的账号，下次 `switchTo` 会覆盖它。
    *
    * 失败也要 syncCookies：403 之后服务端往往已经发了新 cookie，
    * 不收回来的话下一次还得重登。
@@ -846,8 +1131,6 @@
 
     function back(keep) {
       syncCookies(acct);
-      var m = mainAcct();
-      if (m && m.id !== acct.id) switchTo(m);
       return keep;
     }
     return p.then(function (v) { back(); return v; },
@@ -899,6 +1182,54 @@
     });
   }
 
+  /**
+   * 用这个账号自己存下来的密码，在**签到罐子**里重登一次。
+   *
+   * 🔴 不能复用 native.js 的 cxAutoRelink：那条读的是东油通自己的 `cx.pwd`、
+   *    灌的是主罐子，登进来的是「学习」页那个账号 —— 在「给第二个账号签」
+   *    的场景里，等于把别人的会话塞给了他，而且服务端不会报错。
+   *
+   * 没有密码的账号（从「学习」页拷来那份）返回 false：它只能等
+   * 「学习」页那边重新登录，然后重新拷一次。
+   */
+  function reLogin(acct) {
+    if (!acct) return Promise.resolve(false);
+    /* 「从「学习」拷来」那个账号没有密码（密码在东油通自己的 cx.pwd 里，
+       不往这边抄）。它过期了就再只读拷一次 —— 前提是「学习」页那边自己
+       还活着。拷完把它标成 seeded，仍然不写主罐子一个字节。 */
+    if (!acct.phone || !acct.pwd) {
+      if (!acct.main) return Promise.resolve(false);
+      var jar = dumpStudyCookies();
+      if (!jar || jar === '[]') return Promise.resolve(false);
+      /* 和 seedMain 同一道闸：罐子里是谁，就必须是谁。对不上就宁可失败，
+         让用户去账号页填一次手机号密码 —— 拿别人的 cookie 续自己的登录态，
+         服务端不会报错，只会把签到记到别人头上。 */
+      var juid = jarUid(jar);
+      if (acct.puid && juid && juid !== acct.puid) {
+        acct.seedConflict = juid;
+        accountsSave();
+        return Promise.resolve(false);
+      }
+      acct.cookies = jar;
+      if (!acct.puid && juid) acct.puid = juid;
+      acct.jarUid = juid;
+      acct.seeded = true;
+      acct.seedConflict = '';
+      acct.at = nowSec();
+      accountsSave();
+      pourCookies(jar);
+      return Promise.resolve(true);
+    }
+    /* 先清空罐子：带着旧 cookie 去登，服务端会把两套 cookie 混着发回来，
+       结果是「登录成功，但请求仍按旧身份走」—— 不报错，最难查。 */
+    pourCookies('[]');
+    return loginOnly(acct.phone, acct.pwd).then(function () {
+      return true;
+    }, function () {
+      return false;
+    });
+  }
+
   /** 加一个账号：清罐 → 登录 → 取身份 → 存记录。返回新账号。 */
   function addAccount(phone, pwd) {
     /* 🔴 必须先把罐子清干净：带着 A 的 cookie 去登 B，服务端会把 cookie 混着发回来，
@@ -927,13 +1258,11 @@
       S.accounts.push(a);
       accountsSave();
       setAcct(a.id);
-      /* 登录完罐子里是**新账号**，得还给主账号 */
-      var m = mainAcct();
-      if (m) switchTo(m);
+      /* 不要「还给主账号」了：签到罐子是自己的，留下来正好就是这个新账号，
+         下一次 switchTo 会覆盖。顺手把新账号标成拷过的，别被 seedMain 再灌一遍。 */
+      a.seeded = true;
       return a;
     }, function (e) {
-      var m2 = mainAcct();
-      if (m2) switchTo(m2);
       throw e;
     });
   }
@@ -1245,10 +1574,10 @@
    */
   function whoOf(acct) {
     if (!acct) return null;
-    if (acct.id === MAIN_ID) {
-      var w = loadWho();
-      if (w && w.puid) return w;
-    }
+    // 身份只认这条账号记录自己。以前 `_main` 会去读「学习」页的缓存
+    // （loadWho）—— 现在不行了：`_main` 的 cookie 是「拷的那一刻」那个人的，
+    // 用户之后在「学习」页换了号，缓存就变成另一个人，而 cookie 还是旧的。
+    // uid 参数报新人、会话是旧人，服务端只会给一个含糊的失败。
     if (!acct.puid) return null;
     return {
       puid: String(acct.puid),
@@ -1300,12 +1629,14 @@
       }).catch(fail);
     }
 
-    /* ① 预检（403 说明这个账号的 cookie 过期了：让 native.js 用存下来的密码
-          重登一次 —— 凭据、节流、撞过验证码停一天，那些规矩全在 cxAutoRelink 里） */
+    /* ① 预检（403 说明这个账号的 cookie 过期了：用它自己存下来的账号密码
+          在这里重登一次 —— 注意是**签到罐子**里重登，不是 N.relink()：
+          那条走的是「学习」页那个账号的凭据和罐子，登进来的是别人。） */
     return withAcct(acct, function () {
-      return preSign(act, who).then(function (pre) {
-        if (pre.code === 403) {
-          return N.relink().then(function (ok) {
+      return verifyJar(who).then(function () {
+        return preSign(act, who).then(function (pre) {
+          if (pre.code !== 403) return pre;
+          return reLogin(acct).then(function (ok) {
             if (!ok) throw mk('这个账号的登录态过期了 —— 在「账号」里重新登录一次', 'auth');
             return preSign(act, who);
           }).then(function (again) {
@@ -1314,8 +1645,7 @@
             }
             return again;
           });
-        }
-        return pre;
+        });
       }).then(function (pre) {
         if (pre.code === 'noaccess') {
           throw mk('这场签到不属于这个账号（不在这个班，或者学校对不上）', 'deny');
@@ -1411,6 +1741,7 @@
     if (needLoc) {
       act.pointLat = info.locationLatitude;
       act.pointLng = info.locationLongitude;
+      act.pointRange = info.locationRange;
     }
 
     var loc = null;
@@ -1653,7 +1984,12 @@
 
   var CSS = [
     /* 面板 */
-    '.cxm-mask{position:fixed;inset:0;z-index:45;display:flex;align-items:flex-end;',
+    /* 🔴 模块自己的两级文字色，不复用全局 --sub / --faint。
+       全局那两档是按「白卡片」调的，而这个面板底下有 #E1E2E3 / #D9DADB 这种
+       更暗的层（账号条、按钮 ghost 底），同一个 --sub 在上面只有 3.5:1。
+       这里按最暗的底挑：#455068 在 #D9DADB 上 5.77:1，#3f4c62 在 #E1E2E3 上 6.69:1。 */
+    '.cxm-mask{--cxm-sub:#455068;--cxm-faint:#3f4c62;',
+    'position:fixed;inset:0;z-index:45;display:flex;align-items:flex-end;',
     'justify-content:center;background:rgba(8,16,30,.42);overscroll-behavior:contain;',
     '-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);}',
     '.cxm-mask[hidden]{display:none}',
@@ -1667,9 +2003,9 @@
     '.cxm-title{font-size:17px;font-weight:600;color:var(--text);line-height:1.4}',
     '.cxm-badge{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;',
     'font-size:11px;font-weight:600;color:var(--accent);background:var(--active);vertical-align:2px}',
-    '.cxm-sub{font-size:13px;color:var(--sub);margin-top:2px;line-height:1.45;overflow-wrap:anywhere}',
+    '.cxm-sub{font-size:13px;color:var(--cxm-sub);margin-top:2px;line-height:1.45;overflow-wrap:anywhere}',
     '.cxm-x{flex:none;width:44px;height:44px;margin:-6px -8px 0 0;border:0;background:transparent;',
-    'color:var(--sub);font-size:17px;border-radius:50%}',
+    'color:var(--cxm-sub);font-size:17px;border-radius:50%}',
     '.cxm-x:active{background:var(--fill)}',
     '.cxm-body{flex:1;min-height:0;overflow-y:auto;padding:0 16px calc(18px + env(safe-area-inset-bottom));',
     '-webkit-overflow-scrolling:touch;overscroll-behavior:contain}',
@@ -1682,14 +2018,14 @@
     '.cxm-act-h{display:flex;align-items:center;gap:8px;padding:12px;cursor:pointer}',
     '.cxm-act-t{flex:1;min-width:0}',
     '.cxm-act-name{font-size:15px;color:var(--text);line-height:1.35;overflow-wrap:anywhere}',
-    '.cxm-act-meta{font-size:12px;color:var(--sub);margin-top:2px;line-height:1.4;overflow-wrap:anywhere}',
+    '.cxm-act-meta{font-size:12px;color:var(--cxm-sub);margin-top:2px;line-height:1.4;overflow-wrap:anywhere}',
     '.cxm-chip{flex:none;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;',
     'color:var(--accent);background:var(--active)}',
     '.cxm-chip.warn{color:#b4441f;background:rgba(214,88,44,.12)}',
     '.cxm-act-b{padding:0 12px 12px;border-top:1px solid var(--rule)}',
-    '.cxm-tip{font-size:13px;color:var(--sub);line-height:1.5;margin:10px 0}',
+    '.cxm-tip{font-size:13px;color:var(--cxm-sub);line-height:1.5;margin:10px 0}',
     '.cxm-f{display:flex;align-items:center;gap:8px;margin:8px 0}',
-    '.cxm-f label{flex:none;width:52px;font-size:13px;color:var(--sub)}',
+    '.cxm-f label{flex:none;width:52px;font-size:13px;color:var(--cxm-sub)}',
     '.cxm-in{flex:1;min-width:0;height:44px;padding:0 10px;border:1px solid var(--line-strong);',
     'border-radius:var(--r-ctl);background:var(--bg);color:var(--text);font-size:14px;font-family:inherit}',
     '.cxm-in:focus{outline:none;border-color:var(--accent)}',
@@ -1700,16 +2036,26 @@
     '.cxm-btn.primary{background:var(--accent-grad);color:#fff;box-shadow:var(--accent-glow)}',
     '.cxm-btn.ghost{flex:none;padding:0 14px;background:transparent;color:var(--accent);',
     'border:1px solid var(--line-strong)}',
+    /* 账号条那颗「账号」：不许比 44 矮（项目里 .sheet-x / .sheet-input 都是 44） */
+    '.cxm-btn-sm{height:44px;padding:0 14px}',
     '.cxm-btn[disabled]{opacity:.42}',
+
+    /* 选位置（位置签到那一档）。药丸按钮，一行放两三个，
+       点一下就把坐标填进去 —— 比让人对着 10 位数字敲一遍靠谱。 */
+    '.cxm-spots{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 2px}',
+    '.cxm-spot{flex:none;height:44px;padding:0 14px;border-radius:999px;font-size:13px;',
+    'font-family:inherit;color:var(--text);background:var(--row-bg);border:1px solid var(--line-strong)}',
+    '.cxm-spot.on{color:#fff;background:var(--accent-grad);border-color:transparent}',
+    '.cxm-tip.warn{color:#b4441f}',
 
     /* 结果 */
     '.cxm-note{display:flex;gap:8px;padding:8px 0;border-bottom:1px solid var(--rule);font-size:13px;',
-    'color:var(--sub);line-height:1.5}',
+    'color:var(--cxm-sub);line-height:1.5}',
     '.cxm-note:last-child{border-bottom:0}',
     '.cxm-note b{flex:none;font-weight:600;color:var(--text)}',
     '.cxm-note.ok b{color:#1c7a4a}',
     '.cxm-note.err b{color:#b4441f}',
-    '.cxm-empty{padding:26px 0;text-align:center;color:var(--faint);font-size:13px;line-height:1.6}',
+    '.cxm-empty{padding:26px 0;text-align:center;color:var(--cxm-faint);font-size:13px;line-height:1.6}',
 
     /* 扫码（自带一层，别动 app.js 那个 #wtScan —— 它按 mode 分流结果） */
     '.cxm-scan{position:fixed;inset:0;z-index:75;background:#000;display:flex;',
@@ -1722,7 +2068,7 @@
 
     /* 账号条（签到面板顶部那一行） */
     '.cxm-acct{display:flex;align-items:center;gap:8px;padding:10px 12px;margin:2px 0 12px;',
-    'background:var(--row-bg);border-radius:var(--r-ctl);font-size:13px;color:var(--sub);line-height:1.5}',
+    'background:var(--row-bg);border-radius:var(--r-ctl);font-size:13px;color:var(--cxm-sub);line-height:1.5}',
     '.cxm-acct b{flex:none;font-weight:600;color:var(--text)}',
     '.cxm-acct .cxm-aw{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
 
@@ -1739,12 +2085,13 @@
     '.cxm-photo img{width:60px;height:60px;border-radius:10px;object-fit:cover;background:var(--fill)}',
 
     /* ---- 独立账号管理页（整页，不是面板里的一块） ---- */
-    '.cxm-pg{position:fixed;inset:0;z-index:46;background:var(--bg);display:flex;flex-direction:column}',
+    '.cxm-pg{--cxm-sub:#455068;--cxm-faint:#3f4c62;',
+    'position:fixed;inset:0;z-index:46;background:var(--bg);display:flex;flex-direction:column}',
     '.cxm-pg[hidden]{display:none}',
     '.cxm-pghead{flex:none;display:flex;align-items:center;gap:10px;padding:12px 14px;',
     'padding-top:calc(12px + env(safe-area-inset-top));border-bottom:1px solid var(--rule)}',
     '.cxm-pghead .cxm-title{flex:1;font-size:17px}',
-    '.cxm-pgt{flex:none;height:36px;padding:0 12px;border:0;border-radius:var(--r-ctl);',
+    '.cxm-pgt{flex:none;height:44px;min-width:44px;padding:0 12px;border:0;border-radius:var(--r-ctl);',
     'background:var(--fill);color:var(--accent);font-size:13px;font-family:inherit}',
     '.cxm-pgbody{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;',
     'overscroll-behavior:contain;padding:12px 14px calc(20px + env(safe-area-inset-bottom))}',
@@ -1754,15 +2101,15 @@
     '.cxm-ah{display:flex;align-items:center;gap:8px}',
     '.cxm-aname{flex:1;min-width:0;font-size:15px;color:var(--text);overflow:hidden;',
     'text-overflow:ellipsis;white-space:nowrap}',
-    '.cxm-ameta{font-size:12px;color:var(--faint);margin-top:2px;line-height:1.5}',
+    '.cxm-ameta{font-size:12px;color:var(--cxm-faint);margin-top:2px;line-height:1.5}',
     '.cxm-tag{flex:none;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;',
-    'background:var(--fill);color:var(--sub)}',
+    'background:var(--fill);color:var(--cxm-sub)}',
     '.cxm-tag.on{background:var(--accent);color:#fff}',
-    '.cxm-kv{display:flex;gap:8px;align-items:baseline;font-size:12px;color:var(--sub);',
+    '.cxm-kv{display:flex;gap:8px;align-items:baseline;font-size:12px;color:var(--cxm-sub);',
     'line-height:1.6;margin-top:8px;word-break:break-all}',
-    '.cxm-kv i{flex:none;font-style:normal;color:var(--faint)}',
+    '.cxm-kv i{flex:none;font-style:normal;color:var(--cxm-faint)}',
     '.cxm-sep{height:1px;background:var(--rule);margin:12px 0}',
-    '.cxm-ahint{font-size:12px;color:var(--faint);line-height:1.55;margin-top:8px}'
+    '.cxm-ahint{font-size:12px;color:var(--cxm-faint);line-height:1.55;margin-top:8px}'
   ].join('');
 
   var D = null;      // 缓存的 DOM 引用
@@ -1875,7 +2222,7 @@
                (c.x ? '<i class="cxm-capx" style="left:' + c.x + '%"></i>' : '') +
                '</div>');
       } else {
-        h.push('<div class="cxm-tip" style="color:var(--faint)">正在取图…</div>');
+        h.push('<div class="cxm-tip" style="color:var(--cxm-faint)">正在取图…</div>');
       }
       return h.join('');
     }
@@ -1898,6 +2245,91 @@
       return h.join('');
     }
     h.push('<div class="cxm-tip">' + esc(w.msg || '稍等…') + '</div>');
+    return h.join('');
+  }
+
+  /**
+   * 展开「位置」时去问一次签到点坐标（一个请求，只在这一档发生）。
+   *
+   * 问到了才有「用签到点」和「离签到点多远」—— 这两个是选位置的全部依据。
+   * 问不到也不吵：面板照旧能手填，只是少一行提示。
+   */
+  function loadPoint(act) {
+    if (!act || act.loading) return;
+    var acct = curAcct();
+    if (!acct || !whoOf(acct)) return;
+    act.loading = true;
+    withAcct(acct, function () {
+      return signInfo(act.id).then(function (info) {
+        act.info = info;
+        act.pointLat = info.locationLatitude;
+        act.pointLng = info.locationLongitude;
+        act.pointRange = info.locationRange;
+      });
+    }).catch(function (e) {
+      /* 拿不到就记一句，不弹 toast：展开就能看见，别打断 */
+      act.loadMsg = msgOf(e);
+    }).then(function () {
+      act.loading = false;
+      if (S.page === 'sign') paint();
+    });
+  }
+
+  /**
+   * 位置那一档的「选位置」块。
+   *
+   * 三件事：存过的地点点一下就用、一键回到服务端给的签到点、以及
+   * 告诉你现在这个点离签到点多远（这才是「我选得对不对」的唯一判据）。
+   */
+  function locSpot(act) {
+    var aid = esc(act.id);
+    var list = spotsLoad();
+    var h = [];
+
+    h.push('<div class="cxm-spots">');
+    /* 服务端给的签到点永远排第一：它是最不会错的那一个。 */
+    h.push('<button class="cxm-spot' + (act.pointLat && !trim(S.inputs[act.id + ':lat']) ? ' on' : '') +
+           '" data-cx="spotuse" data-aid="' + aid + '">用签到点</button>');
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i];
+      var on = trim(S.inputs[act.id + ':lat']) === trim(s.lat) &&
+               trim(S.inputs[act.id + ':lng']) === trim(s.lng);
+      h.push('<button class="cxm-spot' + (on ? ' on' : '') + '" data-cx="spot" data-aid="' + aid +
+             '" data-i="' + i + '">' + esc(s.name) + '</button>');
+    }
+    h.push('</div>');
+
+    h.push('<div class="cxm-btns">');
+    h.push('<button class="cxm-btn ghost cxm-btn-sm" data-cx="spotsave" data-aid="' + aid + '">存为常用</button>');
+    if (list.length) {
+      h.push('<button class="cxm-btn ghost cxm-btn-sm" data-cx="spotdel" data-aid="' + aid + '">删掉一个</button>');
+    }
+    h.push('</div>');
+
+    /* 距离：只有**两边都有**才说得出来。签到的坐标在 signInfo 里，
+       点开条目时不一定已经取过，所以这里缺一边就只写一句提示。 */
+    var loc = locOf(act);
+    var manual = !!trim(S.inputs[act.id + ':lat']);
+    if (loc && act.pointLat && act.pointLng) {
+      var rng = Number(act.pointRange) || 0;
+      if (!manual) {
+        /* 没自己填 = 就在签到点上，说 0 米是废话，直接说范围。 */
+        h.push('<div class="cxm-tip">用的是签到点本身' +
+               (rng > 0 ? '（范围 ' + rng + ' 米）' : '') + '。</div>');
+      } else {
+        var d = distM(Number(loc.lat), Number(loc.lng), Number(act.pointLat), Number(act.pointLng));
+        var far = rng > 0 && d > rng;
+        h.push('<div class="cxm-tip' + (far ? ' warn' : '') + '">' +
+               '离签到点 ' + (d < 1000 ? Math.round(d) + ' 米' : (d / 1000).toFixed(1) + ' 公里') +
+               (rng > 0 ? '（范围 ' + rng + ' 米' + (far ? '，<b>超了</b>' : '，在里面') + '）' : '') +
+               '</div>');
+      }
+    } else if (!loc) {
+      h.push('<div class="cxm-tip">还没选位置。用签到点，或者下面填一组坐标。</div>');
+    } else if (act.loadMsg) {
+      /* 有坐标但没拿到签到点：说清是哪一步没成，不然「怎么没有距离」会像个 bug。 */
+      h.push('<div class="cxm-tip warn">签到点没取到：' + esc(act.loadMsg) + '</div>');
+    }
     return h.join('');
   }
 
@@ -1937,13 +2369,14 @@
       var ad = esc(S.inputs[act.id + ':addr'] || '');
       h.push('<div class="cxm-f"><label>纬度</label>' +
              '<input class="cxm-in" data-in="lat" data-aid="' + esc(act.id) +
-             '" value="' + la + '" placeholder="留空就用服务端给的签到点"></div>');
+             '" value="' + la + '" placeholder="留空就用签到点"></div>');
       h.push('<div class="cxm-f"><label>经度</label>' +
              '<input class="cxm-in" data-in="lng" data-aid="' + esc(act.id) +
-             '" value="' + ln + '" placeholder="留空就用服务端给的签到点"></div>');
-      h.push('<div class="cxm-f"><label>地址</label>' +
+             '" value="' + ln + '" placeholder="留空就用签到点"></div>');
+      h.push('<div class="cxm-f"><label>地点</label>' +
              '<input class="cxm-in" data-in="addr" data-aid="' + esc(act.id) +
-             '" value="' + ad + '" placeholder="随便写，只给人看"></div>');
+             '" value="' + ad + '" placeholder="三教 305（只是个名字）"></div>');
+      h.push(locSpot(act));
     }
 
     h.push('<div class="cxm-btns">');
@@ -1994,7 +2427,7 @@
     h.push('<div class="cxm-acct">' +
            '<b>账号</b>' +
            '<span class="cxm-aw">' + esc(acct ? (acct.name || acct.phone || '账号') : '未添加') + '</span>' +
-           '<button class="cxm-btn ghost" style="height:36px" data-cx="acct">账号</button>' +
+           '<button class="cxm-btn ghost cxm-btn-sm" data-cx="acct">账号</button>' +
            '</div>');
 
     /* 操作条 */
@@ -2030,7 +2463,7 @@
     h.push('</div>');
 
     /* 底下那句免责说明：不写清楚就会有人以为它能挂机 */
-    h.push('<div class="cxm-tip" style="margin-top:14px;color:var(--faint)">' +
+    h.push('<div class="cxm-tip" style="margin-top:14px;color:var(--cxm-faint)">' +
            '只签你自己这一下：不挂后台、不定时。多账号要你自己在上面的「账号」里一个个加，' +
            '签哪个就在那儿选哪个。要「现拍一张脸」的那种，还是得回学习通。' +
            '</div>');
@@ -2072,8 +2505,11 @@
         if (a) {
           a.puid = w.puid; a.name = w.name || a.name; a.fid = w.fid || a.fid;
           a.uname = w.uname || a.uname; a.clientId = w.clientId || a.clientId;
+          a.jarUid = jarUid(a.cookies) === a.puid ? '' : a.jarUid;
           a.at = nowSec();
           accountsSave();
+          /* 全局身份缓存只为主账号留一份（它没有密码、靠这份缓存补名字）。 */
+          if (a.main) saveWho(w);
         }
         note(null, '身份取到了：' + w.name + '（puid ' + w.puid + '）', 'ok');
       }).catch(function (e) {
@@ -2104,6 +2540,12 @@
     if (act === 'open') {
       S.opened[aid] = !S.opened[aid];
       paint();
+      /* 展开「位置」这一档时才去问一次签到点坐标：列表刷新时每门课都问一遍
+         会多出几十个请求（门数 × 活动数），而只有真要签的人才会展开它。 */
+      if (S.opened[aid]) {
+        var oa = actById(aid);
+        if (oa && oa.kind === 'loc' && !oa.pointLat) loadPoint(oa);
+      }
       return;
     }
 
@@ -2205,56 +2647,147 @@
       signOne(a, {});
       return;
     }
+
+    /* ---------------------------------------------------------- 选位置 */
+
+    /* 「用签到点」：把两栏坐标清空 —— locOf 自然回落到服务端那个点。 */
+    if (act === 'spotuse') {
+      delete S.inputs[aid + ':lat'];
+      delete S.inputs[aid + ':lng'];
+      if (!trim(S.inputs[aid + ':addr'])) delete S.inputs[aid + ':addr'];
+      if (!a.pointLat) {
+        loadPoint(a);
+        showToast('正在取签到点…');
+      }
+      paint();
+      return;
+    }
+
+    /* 点一个存过的地点：坐标和名字一起填进去，人不用看数字。 */
+    if (act === 'spot') {
+      var list = spotsLoad();
+      var si = Number(el.getAttribute('data-i'));
+      var sp = list[si];
+      if (!sp) { showToast('这个地点不在了'); return; }
+      S.inputs[aid + ':lat'] = sp.lat;
+      S.inputs[aid + ':lng'] = sp.lng;
+      S.inputs[aid + ':addr'] = sp.addr || sp.name;
+      paint();
+      return;
+    }
+
+    /* 把现在填的这一组存成常用（名字取「地点」那一栏，空着就用坐标）。 */
+    if (act === 'spotsave') {
+      var lat = trim(S.inputs[aid + ':lat']) || (a.pointLat ? num6(a.pointLat) : '');
+      var lng = trim(S.inputs[aid + ':lng']) || (a.pointLng ? num6(a.pointLng) : '');
+      if (!lat || !lng) { showToast('先有个坐标再存（用签到点，或者填一组）'); return; }
+      var name = trim(S.inputs[aid + ':addr']) || (lat + ', ' + lng);
+      var all = spotsLoad();
+      /* 同名覆盖：改了个坐标又存一次，不该出现两个「三教 305」。 */
+      var hit = -1;
+      for (var k = 0; k < all.length; k++) if (all[k].name === name) { hit = k; break; }
+      var rec = { name: name, lat: lat, lng: lng, addr: name };
+      if (hit >= 0) all[hit] = rec; else all.push(rec);
+      if (all.length > MAX_SPOT) all = all.slice(all.length - MAX_SPOT);
+      spotsSave(all);
+      showToast('存好了：' + name);
+      paint();
+      return;
+    }
+
+    /* 删：只删「现在选中的那一个」，不弹第二个面板问删哪个。 */
+    if (act === 'spotdel') {
+      var dl = spotsLoad();
+      var curLat = trim(S.inputs[aid + ':lat']);
+      var curLng = trim(S.inputs[aid + ':lng']);
+      var idx = -1;
+      for (var m = 0; m < dl.length; m++) {
+        if (trim(dl[m].lat) === curLat && trim(dl[m].lng) === curLng) { idx = m; break; }
+      }
+      if (idx < 0) { showToast('先点一个存过的地点，再删它'); return; }
+      var gone = dl[idx].name;
+      dl.splice(idx, 1);
+      spotsSave(dl);
+      delete S.inputs[aid + ':lat'];
+      delete S.inputs[aid + ':lng'];
+      delete S.inputs[aid + ':addr'];
+      showToast('删了：' + gone);
+      paint();
+      return;
+    }
   }
 
   /* ---------------------------------------------------------------- 刷新 */
 
   function refresh() {
     if (S.busy) return;
-    S.who = whoOf(curAcct());
+    var acct = curAcct();
+    S.who = whoOf(acct);
     if (!S.who) { showToast('先取一次身份（或者去「账号」里加一个）'); return; }
     S.busy = true;
     /* 换设备码的提示只服务于「刚刚那一次」：重新扫一遍列表还挂在那儿，
        会让人以为这一场一律签不了。 */
     S.deviceHit = '';
+    S.scanFail = '';
     S.scanMsg = '正在问课程列表…';
     paint();
 
-    N.courses().then(function (list) {
-      S.courses = (list || []).filter(function (c) {
-        return c && c.courseId && c.classId;
-      }).slice(0, MAX_COURSE);
-      if (!S.courses.length) throw mk('课程列表是空的 —— 先回「学习」页看看能不能读到课', 'auth');
-
-      var acts = [];
-      var i = 0;
-
-      /* 一门一门来：cxHttp 自己有限流（约 0.45 秒一发），并发没有意义，
-         而且并发更容易被认成脚本。 */
-      function step() {
-        if (i >= S.courses.length) {
-          acts.sort(function (x, y) { return y.startAt - x.startAt; });
-          S.acts = acts.slice(0, MAX_ACT);
-          S.scanAt = nowSec();
-          S.busy = false;
-          S.scanMsg = '';
-          paint();
-          return Promise.resolve();
+    /* 🔴 整段扫描都在**这个账号的罐子**里跑：课程列表和每门课的活动列表
+       都是「按 cookie 认人」的，罐子不对，扫的就是别人的课，而界面还写着
+       「账号：某某」—— 那种错不会报，只会把别人的签到签成自己的。 */
+    var scanned = 0;
+    withAcct(acct, function () {
+      /* 扫之前先对一次账：罐子里要是别人，扫出来的课是别人的，
+         界面上却写着「账号：某某」—— 那种错不会报错。 */
+      assertJar(S.who);
+      return N.courses(N.signHttp).then(function (list) {
+        S.courses = (list || []).filter(function (c) {
+          return c && c.courseId && c.classId;
+        }).slice(0, MAX_COURSE);
+        if (!S.courses.length) {
+          throw mk('这个账号名下没读到课 —— 登录态可能过期了，去「账号」里看它一眼', 'auth');
         }
-        var c = S.courses[i++];
-        S.scanMsg = '正在问第 ' + i + '/' + S.courses.length + ' 门课：' +
-                    (trim(c.title) || trim(c.alias) || '（没名字）');
-        paint();
-        return activeList(c, S.who).then(function (rows) {
-          for (var k = 0; k < rows.length; k++) acts.push(rows[k]);
-          return step();
-        });
-      }
-      return step();
+
+        var acts = [];
+        var i = 0;
+
+        /* 一门一门来：cxHttp 自己有限流（约 0.45 秒一发），并发没有意义，
+           而且并发更容易被认成脚本。 */
+        function step() {
+          if (i >= S.courses.length) {
+            acts.sort(function (x, y) { return y.startAt - x.startAt; });
+            S.acts = acts.slice(0, MAX_ACT);
+            scanned = S.courses.length;
+            S.scanAt = nowSec();
+            S.busy = false;
+            S.scanMsg = '';
+            /* 有课没读出来就提一句，并说清「这不是没签到，是没读到」——
+               这两句话在用户眼里差一个「我该不该再点一次」。 */
+            if (S.scanFail) {
+              note(null, '有 ' + S.courses.length + ' 门课里的一部分没读出来（' +
+                         S.scanFail + '）—— 这不代表没有签到，可以再刷一次。', 'info');
+            }
+            paint();
+            return Promise.resolve();
+          }
+          var c = S.courses[i++];
+          S.scanMsg = '正在问第 ' + i + '/' + S.courses.length + ' 门课：' +
+                      (trim(c.title) || trim(c.alias) || '（没名字）');
+          paint();
+          return activeList(c, S.who).then(function (rows) {
+            for (var k = 0; k < rows.length; k++) acts.push(rows[k]);
+            return step();
+          });
+        }
+        return step();
+      });
     }).catch(function (e) {
       S.busy = false;
       S.scanMsg = '';
-      note(null, msgOf(e), 'err');
+      /* native.js 的 cxCourses 是给「学习」页写的，它那句「点『重新连接』」
+         在这个面板里指不到任何按钮 —— 换成这里真能做的那件事。 */
+      note(null, msgOf(e).replace(/点「重新连接」再试一次/, '去「账号」里重新登录一次'), 'err');
+      if (scanned) note(null, '已经问了 ' + scanned + ' 门课。', 'info');
       paint();
     });
   }
@@ -2264,9 +2797,11 @@
    * ==================================================================
    *
    * 为什么必须是一整页，而不是签到面板里的一块：
-   *   · 这里每一个动作（登录、换设备码、换人脸照片）都会动全局 cookie 罐子；
-   *   · 罐子被换了而界面还显示「当前账号：张三」，人就会以为在给张三签；
+   *   · 这里每一个动作（登录、换设备码、换人脸照片）都牵扯「现在是哪个账号」；
+   *   · 账号被换了而界面还显示「当前账号：张三」，人就会以为在给张三签；
    *   · 一整页会盖住签到面板，等于强制「管理」与「签」两件事互斥。
+   *
+   * （2026-12-07 起罐子已经隔离了：这里的动作只动签到罐子，不影响「学习」页。）
    *
    * 这一页不显示任何签到入口：进来就是管账号，退出才回去签。
    */
@@ -2275,13 +2810,17 @@
     ensureDom();
     S.page = 'acct';
     S.acctEdit = S.acctId || '';
+    /* 🔴 把签到面板整个藏起来，而不是让它留在账号页底下当背景。
+       账号页是不透明的整屏，底下那层既看不见、又会和账号页的行在无障碍树里
+       并排出现（读屏会把两层一起念出来），留着没有任何好处。 */
+    D.mask.hidden = true;
     D.pg.hidden = false;
     renderAcct();
   }
 
   function closeAcct() {
     S.page = 'sign';
-    if (D) D.pg.hidden = true;
+    if (D) { D.pg.hidden = true; D.mask.hidden = false; }
     /* 回到签到面板时列表可能已经是「别人」的了 —— 清掉重扫，别让旧条目留在屏幕上 */
     S.acts = [];
     S.scanAt = 0;
@@ -2300,7 +2839,7 @@
     h.push('<div class="cxm-ah" data-cx="aedit" data-id="' + esc(a.id) + '">');
     h.push('<div style="flex:1;min-width:0">');
     h.push('<div class="cxm-aname">' + esc(a.name || a.phone || '账号') +
-           (a.id === MAIN_ID ? ' · 主账号' : '') + '</div>');
+           (a.id === MAIN_ID ? ' · 从「学习」拷来' : '') + '</div>');
     h.push('<div class="cxm-ameta">' + esc(a.uname || a.phone || '') +
            (a.puid ? ' · puid ' + esc(a.puid) : ' · 缺身份') + '</div>');
     h.push('</div>');
@@ -2310,13 +2849,37 @@
     if (!edit) { h.push('</div>'); return h.join(''); }
 
     h.push('<div class="cxm-sep"></div>');
-    h.push('<div class="cxm-kv"><i>设备码</i><span>' +
-           esc(acctDeviceCode(a) || '（还没生成）') + '</span></div>');
+
+    /* 设备码：可以自己填。有人在别处已经有一枚认得的码（换机、或者想让
+       两台机看起来是同一台），只能从这儿粘进来 —— 「换一枚」只会随机。 */
+    h.push('<div class="cxm-f"><label>设备码</label>' +
+           '<input class="cxm-in" data-ae="deviceCode" data-id="' + esc(a.id) + '" value="' +
+           esc(a.deviceCode || '') + '" placeholder="' + esc(acctDeviceCode(a) ? '留空 = 用本机默认码' : '粘一串进来') +
+           '"></div>');
     h.push('<div class="cxm-ahint">服务端靠它认「是不是同一台手机」。' +
-           '同一场签到用两台设备签会被拦，那就换一枚。</div>');
+           '留空就用本机默认那枚；同一场签到用两台设备签会被拦，那就换一枚。</div>');
     h.push('<div class="cxm-btns">');
     h.push('<button class="cxm-btn ghost" data-cx="adev" data-id="' + esc(a.id) + '">换一枚</button>');
+    h.push('<button class="cxm-btn ghost" data-cx="asave" data-id="' + esc(a.id) + '">存下这一栏</button>');
     h.push('</div>');
+
+    /* 身份（puid / 姓名 / 学校）**不做手填**：这三个决定「这条签到记在谁头上」，
+       手填错了服务端不会报错，只会把记录算到别人名下。身份只有一个来源 ——
+       「取身份」（`userLogin4Uname.do` + 设备信息 RSA），读不到就明说读不到。 */
+    h.push('<div class="cxm-sep"></div>');
+    h.push('<div class="cxm-kv"><i>身份</i><span>' +
+           (a.puid ? esc(a.name || '') + '（puid ' + esc(a.puid) + '）' : '还没取到') +
+           '</span></div>');
+    if (a.jarUid && a.puid && a.jarUid !== a.puid) {
+      h.push('<div class="cxm-tip warn">存的登录态属于 puid ' + esc(a.jarUid) +
+             '，和记着的 ' + esc(a.puid) + ' 对不上 —— 这个账号的 cookie 是别人的，' +
+             '重新登录一次就好。</div>');
+    }
+    if (a.seedConflict) {
+      h.push('<div class="cxm-tip warn">「学习」页现在登录的是 puid ' + esc(a.seedConflict) +
+             '，和这个账号对不上，所以没拿它的 cookie 覆盖。' +
+             '要给这个账号续登录态，在下面填一次手机号密码。</div>');
+    }
 
     h.push('<div class="cxm-sep"></div>');
     h.push('<div class="cxm-kv"><i>人脸照片</i><span>' +
@@ -2340,6 +2903,16 @@
       h.push('<button class="cxm-btn" data-cx="adel" data-id="' + esc(a.id) + '">删除</button>');
     }
     h.push('</div>');
+    if (a.main) {
+      /* 旧版本可能已经把这个记录整个写成了别人（名字、puid、cookie 一起）。
+         那种情况自动对账救不回来 —— 只能让人点一下「按「学习」页重设」，
+         重新只读拷贝一次并重新取身份。 */
+      h.push('<div class="cxm-btns">' +
+             '<button class="cxm-btn ghost" data-cx="areseed" data-id="' + esc(a.id) + '">' +
+             '按「学习」页重设</button></div>');
+      h.push('<div class="cxm-ahint">记录整个对不上了（名字也错）时用这个：' +
+             '按「学习」页现在登录的那个人重新拷一次，cookie 和身份一起换。</div>');
+    }
     h.push('</div>');
     return h.join('');
   }
@@ -2352,7 +2925,11 @@
       h.push('<div class="cxm-empty">还没有账号。<br>下面用手机号密码登录一个，' +
              '它就只存在这台手机里。</div>');
     } else {
-      h.push('<div class="cxm-tip">点一个账号展开它 —— 设备码和人脸照片都是**每个账号各自一份**。</div>');
+      h.push('<div class="cxm-tip">点一个账号展开它 —— 设备码、身份和人脸照片都是<b>每个账号各自一份</b>。</div>');
+      /* 账号操作（换设备码/存身份/重设/换照片）的反馈写在这里。
+         以前它写进「加一个账号」那块，展开的账号在很上面，回话却掉到页底，
+         看不见，像是没反应。 */
+      if (S.pgMsg) h.push('<div class="cxm-tip">' + esc(S.pgMsg) + '</div>');
       for (var i = 0; i < S.accounts.length; i++) h.push(acctRow(S.accounts[i]));
     }
 
@@ -2385,9 +2962,19 @@
   function onAcctInput(ev) {
     var el = ev.target;
     if (!el || !el.getAttribute) return;
-    var f = el.getAttribute('data-ai');
-    if (!f) return;
-    S.draft[f] = el.value;
+
+    /* data-ae：直接改账号记录上的字段（设备码 / puid / 姓名 / 学校）。
+       不重绘 —— 一边打字一边重绘会把光标顶掉。存盘交给「存下这一栏」。 */
+    var f = el.getAttribute('data-ae');
+    if (f) {
+      var a = acctByIdInPage(el.getAttribute('data-id') || '');
+      if (a) a[f] = el.value;
+      return;
+    }
+
+    var d = el.getAttribute('data-ai');
+    if (!d) return;
+    S.draft[d] = el.value;
   }
 
   function onAcctClick(ev) {
@@ -2411,59 +2998,110 @@
       S.who = whoOf(a);
       S.acts = [];
       S.scanAt = 0;
+      S.pgMsg = '';
+      S.loginMsg = '';
       renderAcct();
       showToast('切到「' + (a.name || a.phone) + '」了');
       return;
     }
 
+    if (act === 'asave' && a) {
+      /* 手填的只有设备码一栏。trim 一遍：输入框里的空格肉眼看不见，
+         但会原样进请求，服务端当它是另一个设备码。 */
+      a.deviceCode = trim(a.deviceCode);
+      var juid0 = jarUid(a.cookies);
+      if (juid0) a.jarUid = (a.puid && juid0 !== a.puid) ? juid0 : '';
+      accountsSave();
+      S.pgMsg = a.deviceCode ? '设备码存下了（' + a.deviceCode.slice(0, 8) + '…）'
+                             : '清空了，这个账号改用本机默认设备码';
+      renderAcct();
+      showToast('存下了');
+      return;
+    }
+
     if (act === 'adev' && a) {
-      S.loginBusy = true; S.loginMsg = '正在换设备码…'; renderAcct();
+      S.loginBusy = true; S.pgMsg = '正在换设备码…'; renderAcct();
       /* 主账号用本机默认那枚（CredStore 的 cx.sign.device），别的账号各存一份 */
       var nd = '';
       try { nd = String(window.Android.cxSignNewDeviceCode() || ''); } catch (e) { nd = ''; }
       if (!nd) {
-        S.loginBusy = false; S.loginMsg = '设备码换不了（原生侧没响应）'; renderAcct(); return;
+        S.loginBusy = false; S.pgMsg = '设备码换不了（原生侧没响应）'; renderAcct(); return;
       }
       a.deviceCode = nd;
       if (a.id === MAIN_ID) { /* 主账号也记住：之后如果换了默认码，这条记录仍然是最新的 */ }
       accountsSave();
-      S.loginBusy = false; S.loginMsg = '换好了：' + nd; renderAcct();
+      S.loginBusy = false; S.pgMsg = '换好了：' + nd; renderAcct();
+      return;
+    }
+
+    if (act === 'areseed' && a) {
+      /* 强制重拷：清掉 seeded/对账标记，按「学习」页现在那个人重新来一遍。 */
+      S.loginBusy = true; S.pgMsg = '正在按「学习」页重设…'; renderAcct();
+      a.seeded = false;
+      a.seedConflict = '';
+      a.jarUid = '';
+      a.puid = '';
+      a.cookies = '[]';
+      seedMain(a);
+      var juid0 = jarUid(a.cookies);
+      if (!juid0) {
+        S.loginBusy = false;
+        S.pgMsg = '「学习」页那边没登录，重设不了 —— 先去「学习」页连一次';
+        renderAcct();
+        return;
+      }
+      a.puid = juid0;
+      accountsSave();
+      /* 顺手把名字也取回来（现在罐子里是这个人，取身份才对得上） */
+      withAcct(a, function () { return fetchWho(); }).then(function (w) {
+        a.puid = w.puid; a.name = w.name || a.name; a.fid = w.fid || a.fid;
+        a.uname = w.uname || a.uname; a.clientId = w.clientId || a.clientId;
+        a.seeded = true; a.jarUid = ''; a.seedConflict = ''; a.at = nowSec();
+        accountsSave();
+        S.loginBusy = false;
+        S.pgMsg = '重设好了：' + (w.name || '') + '（puid ' + w.puid + '）';
+        renderAcct();
+      }, function (e) {
+        S.loginBusy = false;
+        S.pgMsg = '拷到了 cookie（puid ' + juid0 + '），但身份没取到：' + msgOf(e);
+        renderAcct();
+      });
       return;
     }
 
     if (act === 'afaceget' && a) {
-      S.loginBusy = true; S.loginMsg = '正在从学习通取那张照片…'; renderAcct();
+      S.loginBusy = true; S.pgMsg = '正在从学习通取那张照片…'; renderAcct();
       withAcct(a, function () { return fetchProfileFace(); }).then(function (oid) {
         a.faceObjectId = oid;
         accountsSave();
         S.loginBusy = false;
-        S.loginMsg = '取到了（' + oid + '）';
+        S.pgMsg = '取到了（' + oid + '）';
         renderAcct();
       }).catch(function (e) {
         S.loginBusy = false;
-        S.loginMsg = msgOf(e);
+        S.pgMsg = msgOf(e);
         renderAcct();
       });
       return;
     }
 
     if (act === 'afaceup' && a) {
-      S.loginBusy = true; S.loginMsg = '选一张照片…'; renderAcct();
+      S.loginBusy = true; S.pgMsg = '选一张照片…'; renderAcct();
       pickImage().then(function (dataUrl) {
         if (!dataUrl) return '';
         return shrinkImage(dataUrl, 1280).then(function (b64) {
           return withAcct(a, function () { return uploadImage(b64, a.puid || ''); });
         });
       }).then(function (oid) {
-        if (!oid) { S.loginBusy = false; S.loginMsg = ''; renderAcct(); return; }
+        if (!oid) { S.loginBusy = false; S.pgMsg = ''; renderAcct(); return; }
         a.faceObjectId = oid;
         accountsSave();
         S.loginBusy = false;
-        S.loginMsg = '换好了（' + oid + '）';
+        S.pgMsg = '换好了（' + oid + '）';
         renderAcct();
       }).catch(function (e) {
         S.loginBusy = false;
-        S.loginMsg = msgOf(e);
+        S.pgMsg = msgOf(e);
         renderAcct();
       });
       return;
@@ -2586,18 +3224,33 @@
     D.mask.hidden = false;
     S.open = true;
 
-    /* ① 账号表（加密存在 CredStore 里），② 主账号的罐子快照 ——
-       之后任何「切到别人那儿签」都从这里还回来。 */
+    /* ① 账号表（加密存在 CredStore 里）。「学习」页那个账号只做一次只读拷贝，
+       拷完就是普通账号，之后所有切换都只动签到罐子。 */
     accountsLoad();
-    S.mainCookies = dumpCookies();
     var m = ensureMain();
 
-    /* 主账号的身份可能比记录里的新（「学习」页随时可能重登），以缓存为准 */
-    var w = loadWho();
-    if (m && w && (w.puid !== m.puid || w.clientId !== m.clientId)) {
-      m.puid = w.puid; m.name = w.name || m.name; m.fid = w.fid || m.fid;
-      m.uname = w.uname || m.uname; m.clientId = w.clientId || m.clientId;
-      accountsSave();
+    /* `_main` 第一次建出来的时候可能还没有身份。这里补一次，但**先认 cookie**：
+       罐子里的 `_uid` 才是这份登录态真的属于谁；那个全局身份缓存（loadWho）
+       是「最后一次取身份的人」，换了账号就会指向别人 —— 正是主账号变成马京奥
+       的另一条路。所以缓存只在 puid 与之相符时才拿来补名字。 */
+    if (m && !m.puid) {
+      var juid = jarUid(m.cookies);
+      var w0 = loadWho();
+      if (juid) {
+        m.puid = juid;
+        m.jarUid = juid;
+        if (w0 && w0.puid === juid) {
+          m.name = w0.name || m.name;
+          m.fid = w0.fid || m.fid;
+          m.uname = w0.uname || m.uname;
+          m.clientId = w0.clientId || m.clientId;
+        }
+        accountsSave();
+      } else if (w0 && w0.puid) {
+        m.puid = w0.puid; m.name = w0.name || m.name; m.fid = w0.fid || m.fid;
+        m.uname = w0.uname || m.uname; m.clientId = w0.clientId || m.clientId;
+        accountsSave();
+      }
     }
 
     S.who = whoOf(curAcct());
@@ -2610,10 +3263,10 @@
 
   function close() {
     scanStop();
-    /* 关面板时罐子必须回到主账号：这个罐子是全进程共用的，
-       「学习」页、桌面小组件都靠它。留在别人的罐子里 = 之后所有请求都是别人的。 */
-    var m = mainAcct();
-    if (m) switchTo(m);
+    /* 🔴 这里以前要把罐子「还给主账号」—— 因为那时罐子是全进程共用的，
+       留在别人的罐子里会让「学习」页、桌面小组件全部按别人的身份发请求。
+       现在签到走的是自己的罐子，不存在还不还的问题：关掉就是关掉，
+       「学习」页那份从头到尾没被动过。 */
     S.wait = null;
     S.cap = null;
     S.faceMsg = '';
@@ -2676,7 +3329,14 @@
       formOf: formOf,
       signedInPage: signedInPage,
       locJson: locJson,
-      extBody: extBody
+      extBody: extBody,
+      distM: distM,
+      spotsLoad: spotsLoad,
+      jarUid: jarUid,
+      /* 这两个是「主账号被别人顶掉」那套对账逻辑的核心，纯函数式地依赖
+         Android 的那三个接口，所以对拍脚本里能直接喂假罐子验它。 */
+      seedMain: seedMain,
+      auditMain: auditMain
     }
   };
 })();
