@@ -579,6 +579,79 @@ public class NativeBridge {
         }
     }
 
+    /* ---------------------------------------------------------------- 定位
+     *
+     * 「位置签到」的服务端只给地址和半径，不给坐标（locationLatitude 是空串、
+     * latitude 是 -1），所以提交的那对经纬度必须本机产生。取点在 CxLoc 里，
+     * 这里只负责两件它做不到的事：去要系统权限、以及按 JS 的调用约定回调。
+     */
+
+    /**
+     * 要一次本机定位。结果异步回 {@code window.__nativeDone(id, json)}，
+     * 形状与 http 那套一致，所以 JS 那边用同一个等待队列收。
+     *
+     * 🔴 必须异步：requestLocationUpdates 要等下一次回调，主线程不能堵。
+     *    12 秒是「站在窗边等一枪」的量级；室内拿不到就退化成地图选点。
+     */
+    @JavascriptInterface
+    public void cxLocate(final int id) {
+        pool.execute(new Runnable() {
+            @Override
+            public void run() {
+                String text;
+                try {
+                    text = CxLoc.once(web.getContext(), 12000L);
+                } catch (Throwable t) {
+                    text = "{\"ok\":0,\"msg\":\"" + CxNet.jsonStr(String.valueOf(t)) + "\"}";
+                }
+                final String json = text;
+                web.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        web.evaluateJavascript(
+                                "window.__nativeDone(" + id + "," + JSONObject.quote(json) + ")",
+                                null);
+                    }
+                });
+            }
+        });
+    }
+
+    /**
+     * 去要定位权限。结果通过 {@code window.__cxLocPerm(granted)} 回来。
+     *
+     * 🔴 不在这里等结果：系统弹框是异步的，等它就得阻塞一条线程。
+     *    网页那边拿到 0/1 自己决定是重试还是提示「去地图上选」。
+     */
+    @JavascriptInterface
+    public void cxAskLocPermission() {
+        web.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    android.app.Activity act = (android.app.Activity) web.getContext();
+                    act.requestPermissions(new String[]{
+                            android.Manifest.permission.ACCESS_FINE_LOCATION,
+                            android.Manifest.permission.ACCESS_COARSE_LOCATION
+                    }, MainActivity.REQ_LOCATION);
+                } catch (Throwable t) {
+                    /* 不是 Activity（测试壳）或者系统拒绝弹框：让网页降级 */
+                    web.evaluateJavascript("window.__cxLocPerm && window.__cxLocPerm(0)", null);
+                }
+            }
+        });
+    }
+
+    /** 现在有没有定位权限（"1"/"0"）。没给就别去要位置，先要权限。 */
+    @JavascriptInterface
+    public String cxHasLocPermission() {
+        try {
+            return CxLoc.hasPermission(web.getContext()) ? "1" : "0";
+        } catch (Throwable t) {
+            return "0";
+        }
+    }
+
     /* ---------------------------------------------- 签到：人脸 / 多账号 / 上传
      *
      * 同样是「网页做不了」才放这里：RSA 解 clientId、md5 算 signToken、

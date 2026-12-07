@@ -47,6 +47,19 @@
             现在用 JobScheduler（见 AutoJob），它本来就是给这种事设计的：
             不需要前台服务、不需要常驻通知，也不用额外权限。 -->
 
+    <!-- ===== 定位（0.6.0 v6）=====
+         「位置签到」要用：老师只圈了地址和半径，**服务端不给坐标**
+         （getPPTActiveInfo 里 locationLatitude/locationLongitude 是空串），
+         所以签到要提交的经纬度只能自己产生 —— 取本机定位，或者在地图上选点。
+
+         🔴 两条都要声明。只声明 FINE 的话，部分机型（以及用户只给了「大致
+            位置」时）拿不到网定位结果；只声明 COARSE 则拿到的点是基站级别，
+            几百米误差，位置签到直接判超范围。
+         🔴 这是危险权限，装上不弹框，**用的时候才弹**（见 CxLoc.ask）。
+            用户拒绝了不能崩：退化成「在地图上自己选一个点」。 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
     <!-- 扫码加饮水机（0.31.0）。只在用户点「添加设备」时才向网页批相机权限，
          平时不会碰相机。
          🔴 `required="false"`：没有相机的设备照样能装 —— 那种设备上

@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
      * build_apk.py 校验 DongYouTong/ 版本标识与网页版本一致。
      *    改版本号时这里必须同步更新。
      */
-    public static final String UA_TAG = " DongYouTong/0.6.0-beta6";
+    public static final String UA_TAG = " DongYouTong/0.6.0-beta7";
 
     private WebView web;
     /** 后台登录（2026-11-30）。只在测试/关闭时需要整体收掉。 */
@@ -65,6 +65,15 @@ public class MainActivity extends Activity {
     /** 网页发来的那次相机请求，正等着系统权限弹窗的结果。同一时间只可能有一条。 */
     private PermissionRequest camReq;
     private static final int REQ_CAMERA = 61;
+
+    /**
+     * 定位权限（0.6.0 v6）。网页要「位置签到」的坐标时才弹。
+     *
+     * 🔴 和相机不同，这条不用留待批请求：WebView 的 geolocation 我们没用
+     *    （走的是 Android.cxLocate 自己取点），所以弹框结果只要回一句
+     *    「给了没有」让网页决定重试还是退到地图选点。
+     */
+    static final int REQ_LOCATION = 62;
 
     /** 碰一碰的读卡 / 写卡（0.52.0 v7）。切后台要收工，所以留一个引用。 */
     private WaterNfc nfc;
@@ -413,6 +422,23 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         super.onRequestPermissionsResult(code, perms, res);
+        if (code == REQ_LOCATION) {
+            /* 只回一句「给了没有」：给没给都不影响 App 其余部分，
+               签到那边自己会退化成「在地图上选一个点」。 */
+            final boolean granted = res != null && res.length > 0
+                    && res[0] == PackageManager.PERMISSION_GRANTED;
+            if (web != null) {
+                web.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        web.evaluateJavascript(
+                                "window.__cxLocPerm && window.__cxLocPerm(" + (granted ? 1 : 0) + ")",
+                                null);
+                    }
+                });
+            }
+            return;
+        }
         if (code != REQ_CAMERA) return;
         PermissionRequest p = camReq;
         camReq = null;

@@ -3558,6 +3558,31 @@
   }
 
   /**
+   * 要一次本机定位。返回 {ok, lat, lng, acc, at, src} 或 {ok:0, msg}。
+   *
+   * 🔴 走的是同一个 waiting 队列：原生侧把结果回给 `window.__nativeDone`，
+   *    所以这里不用另开一套回调约定（多一套就多一处可能对不上的 id）。
+   * 🔴 12 秒是原生那边的等待上限；这里不再叠一层超时 —— 叠了只会看起来
+   *    像「JS 先放弃、原生还在听」，重试时两条请求同时挂着。
+   */
+  function cxLocate() {
+    return new Promise(function (resolve, reject) {
+      if (!window.Android || typeof Android.cxLocate !== 'function') {
+        reject(new Error('这个版本还不会取定位，用「在地图上选一个点」'));
+        return;
+      }
+      var id = ++seq;
+      waiting[id] = { resolve: resolve, reject: reject };
+      try {
+        Android.cxLocate(id);
+      } catch (e) {
+        delete waiting[id];
+        reject(new Error('取定位失败：' + e));
+      }
+    });
+  }
+
+  /**
    * 签到模块专用的请求：cookie 用**另一个罐子**（CxJar 的 signStore），
    * 其余（限流、超时、UA、错误形状）和 cxHttp 完全一样。
    *
@@ -8815,7 +8840,7 @@
   NativeApi._sign = {
     http: cxHttp,
     /* 签到专用通道（cookie 独立罐子）。cxsign.js 里所有请求都走它。 */
-    signHttp: cxSignHttp,
+    signHttp: cxSignHttp, locate: cxLocate,
     courses: cxCourses,
     relink: cxAutoRelink,
     sleep: cxWait,

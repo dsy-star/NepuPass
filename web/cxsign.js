@@ -319,6 +319,71 @@
     return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
   }
 
+  /**
+   * WGS84 → GCJ-02（火星坐标）。
+   *
+   * 手机 GPS 给的是 WGS84，而学习通那边（和地图瓦片）用的是 GCJ-02，
+   * 两者在东北这一带差 300~600 米 —— 位置签到半径常常只有 1000 米，
+   * 不转就直接判超范围。参考项目用的是百度 SDK（bd09ll），它内部也做了
+   * 同一件事；这里只有高德的瓦片，所以转到 GCJ-02。
+   *
+   * 只在校验范围内做，境外原样返回（算法本身在境外不成立）。
+   */
+  function wgs2gcj(lat, lng) {
+    var a = 6378245.0, ee = 0.00669342162296594323;
+    if (lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271) {
+      return { lat: lat, lng: lng };
+    }
+    function tLat(x, y) {
+      var r = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+      r += (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0 / 3.0;
+      r += (20.0 * Math.sin(y * Math.PI) + 40.0 * Math.sin(y / 3.0 * Math.PI)) * 2.0 / 3.0;
+      r += (160.0 * Math.sin(y / 12.0 * Math.PI) + 320 * Math.sin(y * Math.PI / 30.0)) * 2.0 / 3.0;
+      return r;
+    }
+    function tLng(x, y) {
+      var r = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+      r += (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0 / 3.0;
+      r += (20.0 * Math.sin(x * Math.PI) + 40.0 * Math.sin(x / 3.0 * Math.PI)) * 2.0 / 3.0;
+      r += (150.0 * Math.sin(x / 12.0 * Math.PI) + 300.0 * Math.sin(x / 30.0 * Math.PI)) * 2.0 / 3.0;
+      return r;
+    }
+    var dLat = tLat(lng - 105.0, lat - 35.0);
+    var dLng = tLng(lng - 105.0, lat - 35.0);
+    var radLat = lat / 180.0 * Math.PI;
+    var magic = Math.sin(radLat);
+    magic = 1 - ee * magic * magic;
+    var sq = Math.sqrt(magic);
+    dLat = (dLat * 180.0) / ((a * (1 - ee)) / (magic * sq) * Math.PI);
+    dLng = (dLng * 180.0) / (a / sq * Math.cos(radLat) * Math.PI);
+    return { lat: lat + dLat, lng: lng + dLng };
+  }
+
+  /**
+   * 经纬度的「看起来填反了」检查。
+   *
+   * 🔴 真实踩过（2026-12-07）：原项目界面上写的是「125.15680, 46.60457」，
+   *    用户照着这个顺序填进「纬度 / 经度」，于是纬度被填成 125 —— 超出 ±90，
+   *    服务端算出「距指定签到地点 6551477 米」。数字都没错，顺序错了，
+   *    而报错信息只在说距离，看不出是填反。
+   * 所以：|lat| > 90 且 |lng| <= 90 时自动换过来，并在界面上说一句。
+   */
+  function normLatLng(lat, lng) {
+    /* 先挡空值：`Number('')` 是 0，而「纬度 0、经度 0」是几内亚湾 ——
+       那不是「没填」，会被当成一个合法坐标发出去。 */
+    if (lat === null || lat === undefined || trim(lat) === '') return null;
+    if (lng === null || lng === undefined || trim(lng) === '') return null;
+    var la = Number(lat), ln = Number(lng);
+    if (!isFinite(la) || !isFinite(ln)) return null;
+    var swapped = false;
+    if (Math.abs(la) > 90 && Math.abs(ln) <= 90) {
+      var t = la; la = ln; ln = t;
+      swapped = true;
+    }
+    if (Math.abs(la) > 90 || Math.abs(ln) > 180) return null;
+    return { lat: la, lng: ln, swapped: swapped };
+  }
+
   /* 常用位置：名单存在 localStorage，读写都容错（存不下不影响签到）。 */
   function spotsLoad() {
     try {
@@ -1672,9 +1737,18 @@
     var lat = trim(S.inputs[act.id + ':lat']);
     var lng = trim(S.inputs[act.id + ':lng']);
     var addr = trim(S.inputs[act.id + ':addr']);
-    if (lat && lng) return { lat: lat, lng: lng, address: addr || '东油通' };
+    if (lat && lng) {
+      /* 填反了就换过来（见 normLatLng 的注释）；真的不合法就返回 null，
+         让 submitAll 报「坐标不合法」而不是发一个必然失败的数字出去。 */
+      var p = normLatLng(lat, lng);
+      if (!p) return null;
+      act.swapped = p.swapped;
+      return { lat: p.lat, lng: p.lng, address: addr || '东油通' };
+    }
     if (act.pointLat && act.pointLng) {
-      return { lat: act.pointLat, lng: act.pointLng, address: addr || '签到点' };
+      var q = normLatLng(act.pointLat, act.pointLng);
+      if (!q) return null;
+      return { lat: q.lat, lng: q.lng, address: addr || '签到点' };
     }
     return null;
   }
@@ -1875,7 +1949,7 @@
     if (needLoc || act.kind === 'loc') {
       loc = locOf(act);
       if (!loc && act.kind === 'loc') {
-        throw mk('这场要位置，但服务端没给签到点坐标 —— 在下面填一下经纬度', 'loc');
+        throw mk('这场要位置，但坐标还没有：学习通这次没给签到点，手填的也不合法（纬度 ±90 内、经度 ±180 内）—— 用「用当前位置」或「在地图上选」', 'loc');
       }
     }
 
@@ -2103,6 +2177,13 @@
     if (res.ok) S.faceMsg = '';
     paint();
 
+    /* 「您已签到过了」也是一种答案：不删条目，把它标成已签 ——
+       删掉反而让人以为这一场不存在（列表是「这门课有什么」的镜子）。 */
+    if (res.ok && res.kind === 'signed') {
+      act.signed = true;
+      if (S.signOut && S.signOut.id === act.id) S.signOut = null;
+    }
+
     if (res.ok && res.kind === 'ok') {
       /* 签上了：把这一条从列表里去掉，别让人再点第二次。 */
       S.acts = S.acts.filter(function (x) { return x.id !== act.id; });
@@ -2231,7 +2312,9 @@
     '.cxm-act-meta{font-size:12px;color:var(--cxm-sub);margin-top:2px;line-height:1.4;overflow-wrap:anywhere}',
     '.cxm-chip{flex:none;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;',
     'color:var(--accent);background:var(--active)}',
-    '.cxm-chip.warn{color:#b4441f;background:rgba(214,88,44,.12)}',
+    '.cxm-chip.warn{color:#9a3a19;background:rgba(214,88,44,.14)}',
+    /* 已签：绿。和 warn 的橙区分开 —— 一个是「注意」，一个是「成了」 */
+    '.cxm-chip.ok{color:#146039;background:rgba(28,122,74,.13)}',
     '.cxm-act-b{padding:0 12px 12px;border-top:1px solid var(--rule)}',
     '.cxm-tip{font-size:13px;color:var(--cxm-sub);line-height:1.5;margin:10px 0}',
     '.cxm-f{display:flex;align-items:center;gap:8px;margin:8px 0}',
@@ -2323,7 +2406,30 @@
     'line-height:1.6;margin-top:8px;word-break:break-all}',
     '.cxm-kv i{flex:none;font-style:normal;color:var(--cxm-faint)}',
     '.cxm-sep{height:1px;background:var(--rule);margin:12px 0}',
-    '.cxm-ahint{font-size:12px;color:var(--cxm-faint);line-height:1.55;margin-top:8px}'
+    '.cxm-ahint{font-size:12px;color:var(--cxm-faint);line-height:1.55;margin-top:8px}',
+
+    /* ---- 地图选点（整层，盖在面板上、扫码层之下） ---- */
+    '.cxm-map{position:fixed;inset:0;z-index:74;background:#e9e6df;display:flex;',
+    'flex-direction:column;touch-action:none;overflow:hidden}',
+    '.cxm-map[hidden]{display:none}',
+    '.cxm-mapview{position:relative;flex:1;min-height:0;overflow:hidden;background:#e9e6df}',
+    '.cxm-mapview img{position:absolute;width:256px;height:256px;',
+    '-webkit-user-drag:none;user-select:none;pointer-events:none}',
+    '.cxm-cross{position:absolute;left:50%;top:50%;width:22px;height:22px;margin:-11px 0 0 -11px;',
+    'pointer-events:none}',
+    '.cxm-cross:before,.cxm-cross:after{content:"";position:absolute;background:#d6582c;',
+    'box-shadow:0 0 3px rgba(0,0,0,.5)}',
+    '.cxm-cross:before{left:10px;top:0;width:2px;height:22px}',
+    '.cxm-cross:after{left:0;top:10px;width:22px;height:2px}',
+    '.cxm-mapbar{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px;',
+    'padding-top:calc(10px + env(safe-area-inset-top));background:var(--bg);',
+    'border-bottom:1px solid var(--rule)}',
+    '.cxm-mapbar .cxm-title{flex:1;min-width:0;font-size:15px}',
+    '.cxm-mapfoot{flex:none;display:flex;flex-direction:column;gap:8px;padding:10px 12px;',
+    'padding-bottom:calc(18px + env(safe-area-inset-bottom));background:var(--bg);',
+    'border-top:1px solid var(--rule)}',
+    '.cxm-mapfoot .cxm-co{font-size:12px;color:var(--cxm-sub);line-height:1.45}',
+    '.cxm-mapfoot .cxm-btns{margin:0}'
   ].join('');
 
   var D = null;      // 缓存的 DOM 引用
@@ -2381,9 +2487,31 @@
       '</div>' +
       '<div class="cxm-pgbody" id="cxmPgBody"></div>';
 
+    /* 地图选点：整层，盖住面板、在扫码层之下（扫码时不该被地图压住）。 */
+    var map = document.createElement('div');
+    map.className = 'cxm-map';
+    map.id = 'cxmMap';
+    map.hidden = true;
+    map.innerHTML =
+      '<div class="cxm-mapbar">' +
+        '<button class="cxm-pgt" id="cxmMapX">返回</button>' +
+        '<div class="cxm-title">选个位置</div>' +
+        '<button class="cxm-pgt" id="cxmMapIn">＋</button>' +
+        '<button class="cxm-pgt" id="cxmMapOut">－</button>' +
+      '</div>' +
+      '<div class="cxm-mapview" id="cxmMapView"></div>' +
+      '<div class="cxm-mapfoot">' +
+        '<div class="cxm-co" id="cxmMapCo"></div>' +
+        '<div class="cxm-btns">' +
+          '<button class="cxm-btn ghost" id="cxmMapHere">用当前位置</button>' +
+          '<button class="cxm-btn primary" id="cxmMapUse">用这里</button>' +
+        '</div>' +
+      '</div>';
+
     document.body.appendChild(mask);
     document.body.appendChild(scan);
     document.body.appendChild(pg);
+    document.body.appendChild(map);
 
     D = {
       mask: mask,
@@ -2393,7 +2521,10 @@
       video: scan.querySelector('#cxmV'),
       scanTip: scan.querySelector('#cxmScanTip'),
       pg: pg,
-      pgBody: pg.querySelector('#cxmPgBody')
+      pgBody: pg.querySelector('#cxmPgBody'),
+      map: map,
+      mapView: map.querySelector('#cxmMapView'),
+      mapCo: map.querySelector('#cxmMapCo')
     };
 
     mask.querySelector('#cxmX').addEventListener('click', close);
@@ -2406,6 +2537,13 @@
     D.pgBody.addEventListener('click', onAcctClick);
     D.pgBody.addEventListener('input', onAcctInput);
     scan.querySelector('#cxmScanX').addEventListener('click', function () { scanStop(); });
+
+    map.querySelector('#cxmMapX').addEventListener('click', mapClose);
+    map.querySelector('#cxmMapIn').addEventListener('click', function () { mapZoom(1); });
+    map.querySelector('#cxmMapOut').addEventListener('click', function () { mapZoom(-1); });
+    map.querySelector('#cxmMapUse').addEventListener('click', mapUseHere);
+    map.querySelector('#cxmMapHere').addEventListener('click', mapHere);
+    mapBindDrag();
     return D;
   }
 
@@ -2524,11 +2662,21 @@
     h.push('</div>');
 
     h.push('<div class="cxm-btns">');
+    h.push('<button class="cxm-btn ghost cxm-btn-sm" data-cx="map" data-aid="' + aid + '">在地图上选</button>');
+    h.push('<button class="cxm-btn ghost cxm-btn-sm" data-cx="loc" data-aid="' + aid + '">用当前位置</button>');
+    h.push('</div>');
+
+    h.push('<div class="cxm-btns">');
     h.push('<button class="cxm-btn ghost cxm-btn-sm" data-cx="spotsave" data-aid="' + aid + '">存为常用</button>');
     if (list.length) {
       h.push('<button class="cxm-btn ghost cxm-btn-sm" data-cx="spotdel" data-aid="' + aid + '">删掉一个</button>');
     }
     h.push('</div>');
+
+    /* 填反了就说一句：静默换位会让人以为「我填对了」，下次还这么填。 */
+    if (act.swapped) {
+      h.push('<div class="cxm-tip warn">这两个数看着像填反了（纬度不可能超过 90）—— 已按「纬度, 经度」自动换过来。</div>');
+    }
 
     /* 距离：只有**两边都有**才说得出来。签到的坐标在 signInfo 里，
        点开条目时不一定已经取过，所以这里缺一边就只写一句提示。 */
@@ -2568,6 +2716,11 @@
     h.push('<div class="cxm-act-meta">' + esc(stateText(act)) +
            (left && act.live !== false ? ' · ' + esc(left) : '') + '</div>');
     h.push('</div>');
+    /* 已签的场次单独标一个 chip：位置签到没有 endTime 也会「进行中」，
+       光看状态分不出「还能签」和「我签过了」，点进去才发现签不了。 */
+    if (act.signed === true) {
+      h.push('<span class="cxm-chip ok">已签</span>');
+    }
     h.push('<span class="cxm-chip' + (act.kind === 'photo' ? ' warn' : '') + '">' + esc(act.kindName) + '</span>');
     h.push('</div>');
 
@@ -2611,7 +2764,17 @@
     /* 正在等用户操作（点滑块 / 选照片）时不再给「签到」：那一颗会重新走一遍
        预检，把服务端刚给的 enc2/validate 丢掉，等于让人白点一次。 */
     var waiting = !!(S.wait && S.wait.aid === act.id);
-    if (act.kind === 'other') {
+
+    /* 已结束的一律不给签：点了只会白花三次请求（preSign + 两次 analysis）
+       换回一句「下次早点哦」。参考实现里这个判断在 UI 是分开的
+       （CourseDetailScreen 只列「还能签的」），我们列表留着历史，就得在
+       按钮这里拦。 */
+    if (act.live === false) {
+      h.push('<button class="cxm-btn" data-cx="app">已结束 · 回学习通看看</button>');
+    } else if (act.signed === true) {
+      /* 签过了也不给签：服务端会回「您已签到过了」，那不是成功，看着像失败。 */
+      h.push('<button class="cxm-btn" data-cx="app">已签到 · 回学习通看看</button>');
+    } else if (act.kind === 'other') {
       /* 未知类型（签到码以外的自定义活动）：不猜，直接送人回学习通。
          一颗永远失败的按钮比没有按钮更伤人 —— 会让人以为是网络问题。 */
       h.push('<button class="cxm-btn" data-cx="app">用学习通 App 签</button>');
@@ -3014,6 +3177,29 @@
     /* ---------------------------------------------------------- 选位置 */
 
     /* 「用签到点」：把两栏坐标清空 —— locOf 自然回落到服务端那个点。 */
+    if (act === 'map') { var a0 = actById(aid); if (a0) mapOpen(a0); return; }
+
+    if (act === 'loc') {
+      var a1 = actById(aid);
+      if (!a1) return;
+      showToast('正在取定位…');
+      locateOnce().then(function (j) {
+        if (!j || !j.ok) { showToast((j && j.msg) || '取定位失败，用「在地图上选」'); return; }
+        var g = wgs2gcj(Number(j.lat), Number(j.lng));
+        var p2 = normLatLng(g.lat, g.lng);
+        if (!p2) { showToast('定位结果不可用，用「在地图上选」'); return; }
+        S.inputs[a1.id + ':lat'] = num6(p2.lat);
+        S.inputs[a1.id + ':lng'] = num6(p2.lng);
+        paint();
+        showToast('填好了：' + num6(p2.lat) + ', ' + num6(p2.lng) +
+                  (j.src === 'live' ? '（刚取的）' : '（上次的）') +
+                  ' · 精度约 ' + Math.round(Number(j.acc) || 0) + ' 米');
+      }).catch(function (e) {
+        showToast(msgOf(e) || '取定位失败，用「在地图上选」');
+      });
+      return;
+    }
+
     if (act === 'spotuse') {
       delete S.inputs[aid + ':lat'];
       delete S.inputs[aid + ':lng'];
@@ -3225,6 +3411,10 @@
           : '';
         S.actFail = '';
         paint();
+        /* 列表出来了再补一步「哪些已经签过了」：这一步要给每场发一次
+           GET，不能挡着列表显示，也不能一次发十几发（风控）。所以放到
+           后面串行补，补一条刷一次界面。 */
+        probeSigned();
       });
     }
   }
@@ -3704,6 +3894,292 @@
   }
 
 
+  /**
+   * 标出「已经签过、但这场还没结束」的条目。
+   *
+   * 依据：GET `newsign/preSign?...&activePrimaryId=<aid>` 返回的 HTML 里，
+   * 签过的那一页有 `var signstatus = N;`（1/2/3/9 都算签过），没签过的那页
+   * 没有这行 —— 参考实现 `checkAlreadySign` 就是认这两个模板。
+   *
+   * 🔴 为什么不看「签到成功」这几个字：签过和没签过两页模板里都带「签到成功」
+   *    和「知道了」（未签那页是同一套样板），只看文字会把没签的判成签过了。
+   *
+   * 成本：每场一次 GET。所以只查还没结束的（live !== false）、一次最多
+   * PROBE_MAX 条，串行、查完就记在 act.signed 上不再重复查。
+   */
+  var PROBE_MAX = 8;
+
+  function probeSigned() {
+    var who = S.who;
+    if (!who) return;
+    var todo = [];
+    for (var i = 0; i < S.acts.length && todo.length < PROBE_MAX; i++) {
+      var a = S.acts[i];
+      if (a.live === false) continue;      // 已结束的查了也没意义
+      if (a.signed !== undefined) continue; // 查过了
+      todo.push(a);
+    }
+    if (!todo.length) return;
+
+    var chain = Promise.resolve();
+    todo.forEach(function (a) {
+      chain = chain.then(function () {
+        return http('GET', preSignUrlOf(a, who), '', K.REF,
+                    { 'X-Requested-With': 'XMLHttpRequest' })
+          .then(function (r) {
+            /* 拿不到（网络/风控/换班）就记成 null：界面上什么都不标，
+               而不是标成「没签」—— 那是猜。 */
+            var was = a.signed;
+            a.signed = (r && r.status === 200) ? signedInPage(String(r.body || '')) : null;
+            /* 只在真的变了才重绘：每场都重绘一次会把用户正在填的坐标
+               输入框连焦点一起刷掉（这一串探测是列表出来之后才跑的）。 */
+            if (was !== a.signed && S.page === 'sign' && S.cur) paint();
+          }, function () { a.signed = null; });
+      });
+    });
+    return chain.catch(function () {});
+  }
+
+  /* ---------------------------------------------------------------- 地图选点
+   *
+   * 为什么自己拼瓦片、不用地图 SDK：
+   *   参考项目用的是百度地图 SDK（MapView + LocationClient + GeoCoder），
+   *   那是 Gradle 依赖 + apk 里几百 KB 的 so。这个工程没有 Gradle，
+   *   请求闸（NativeBridge.allowedRequestUrl）也只放行学习通/慧生活/趣智校园
+   *   那几个域名 —— 引不进 SDK，也不该为了选个坐标去加一堆域名。
+   *   所以这里只做一件事：把高德的栅格瓦片当 <img> 铺上去，拖动平移、
+   *   中心十字准星就是「选中的点」。瓦片是 https 图源，index.html 的 CSP
+   *   本来就允许 img-src https:，不新增任何权限、不改请求闸。
+   *
+   * 坐标系：高德瓦片是 GCJ-02，签到要的也是 GCJ-02（学习通自己的地图用的是
+   *   高德），所以「在瓦片上点的位置」可以直接用；手机 GPS 给的 WGS84
+   *   要先 wgs2gcj 再拿来定位。
+   */
+
+  var MAP = {
+    open: false, act: null,
+    lat: 0, lng: 0, z: 17,
+    cx: 0, cy: 0,
+    drag: null
+  };
+
+  function mercX(lng, z) { return (lng + 180) / 360 * 256 * Math.pow(2, z); }
+  function mercY(lat, z) {
+    var r = lat * Math.PI / 180;
+    return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 256 * Math.pow(2, z);
+  }
+  function invX(x, z) { return x / (256 * Math.pow(2, z)) * 360 - 180; }
+  function invY(y, z) {
+    var n = Math.PI - 2 * Math.PI * y / (256 * Math.pow(2, z));
+    return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  }
+
+  /* 高德栅格瓦片。webrd0{1..4} 是同一个服务的四台机器，轮着用能少点排队；
+     style=8 是「路网 + 注记」，比纯底图好认楼。 */
+  function tileUrl(x, y, z) {
+    var n = (x + y) % 4 + 1;
+    return 'https://webrd0' + n + '.is.autonavi.com/appmaptile?lang=zh_cn' +
+           '&size=1&scale=1&style=8&x=' + x + '&y=' + y + '&z=' + z;
+  }
+
+  function mapSync() {
+    MAP.cx = mercX(MAP.lng, MAP.z);
+    MAP.cy = mercY(MAP.lat, MAP.z);
+  }
+
+  function mapPaint() {
+    if (!MAP.open || !D || !D.mapView) return;
+    var v = D.mapView;
+    var w = v.clientWidth || 360, h = v.clientHeight || 480;
+    var left = MAP.cx - w / 2, top = MAP.cy - h / 2;
+    var z = MAP.z, scale = Math.pow(2, z);
+    var tx0 = Math.floor(left / 256), tx1 = Math.floor((left + w) / 256);
+    var ty0 = Math.floor(top / 256), ty1 = Math.floor((top + h) / 256);
+    var max = scale - 1, html = [], seen = {};
+
+    for (var ty = ty0; ty <= ty1; ty++) {
+      if (ty < 0 || ty > max) continue;
+      for (var tx = tx0; tx <= tx1; tx++) {
+        var k = ((tx % scale) + scale) % scale;
+        var key = k + '_' + ty + '_' + z;
+        if (seen[key]) continue;
+        seen[key] = 1;
+        html.push('<img src="' + tileUrl(k, ty, z) + '" style="left:' +
+                  Math.round(tx * 256 - left) + 'px;top:' +
+                  Math.round(ty * 256 - top) + 'px" alt="">');
+      }
+    }
+    v.innerHTML = html.join('') + '<i class="cxm-cross"></i>';
+
+    var co = D.mapCo;
+    if (co) {
+      co.innerHTML = '中心：' + num6(MAP.lat) + ', ' + num6(MAP.lng) +
+        '<br>拖动地图挪动准星（GCJ-02，学习通认的那套）';
+    }
+  }
+
+  function mapOpen(act) {
+    ensureDom();
+    MAP.act = act;
+    /* 打开时站在哪儿：手填的 > 签到点 > 学校一带 —— 都没有也不白屏，
+       瓦片铺出来就是一张能拖的地图。 */
+    var loc = locOf(act);
+    var spots = spotsLoad();
+    var lat = loc ? Number(loc.lat) : (act.pointLat ? Number(act.pointLat)
+              : (spots.length ? Number(spots[0].lat) : 46.6046));
+    var lng = loc ? Number(loc.lng) : (act.pointLng ? Number(act.pointLng)
+              : (spots.length ? Number(spots[0].lng) : 125.1568));
+    var p = normLatLng(lat, lng) || { lat: 46.6046, lng: 125.1568 };
+    MAP.lat = p.lat; MAP.lng = p.lng; MAP.z = 17; MAP.open = true;
+    mapSync();
+    /* 面板先收起来：地图是整屏不透明的一层，留着面板只会让它出现在
+       无障碍树里（读屏两层一起念），视觉上也看不见 —— 和账号页一个道理。 */
+    if (D.mask) D.mask.hidden = true;
+    D.map.hidden = false;
+    mapPaint();
+    /* 首帧 clientWidth 可能还是 0（刚 hidden=false），下一帧再画一次 */
+    setTimeout(mapPaint, 30);
+  }
+
+  function mapClose() {
+    MAP.open = false;
+    MAP.drag = null;
+    if (D && D.map) D.map.hidden = true;
+    if (D && D.mask && S.page === 'sign') D.mask.hidden = false;
+  }
+
+  function mapUseHere() {
+    var act = MAP.act;
+    if (!act) return;
+    S.inputs[act.id + ':lat'] = num6(MAP.lat);
+    S.inputs[act.id + ':lng'] = num6(MAP.lng);
+    mapClose();
+    showToast('位置填好了：' + num6(MAP.lat) + ', ' + num6(MAP.lng));
+    paint();
+  }
+
+  /**
+   * 取一次定位（必要时先弹权限）。
+   *
+   * 安卓的定位是**危险权限**，第一次用得先问。原生那边弹框是异步的，
+   * 结果从 `window.__cxLocPerm(0|1)` 回来 —— 这里包一层 Promise，
+   * 谁调都只是 `.then`。
+   *
+   * 🔴 不给权限也**不算失败**：调用方要么退到「在地图上选」，
+   *    要么就让人手动填坐标。签到本身从不依赖 GPS。
+   */
+  function locateOnce() {
+    if (!N || !N.locate) {
+      return Promise.reject(mk('这个版本还不会取定位，用「在地图上选」', 'loc'));
+    }
+    var needPerm = true;
+    try {
+      if (window.Android && typeof Android.cxHasLocPermission === 'function') {
+        needPerm = String(Android.cxHasLocPermission()) !== '1';
+      }
+    } catch (e) { needPerm = true; }
+
+    if (!needPerm) return N.locate();
+
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        window.__cxLocPerm = null;
+        reject(mk('权限弹框没等到结果 —— 去系统设置里给「东油通」位置权限，或者在地图上选', 'loc'));
+      }, 60000);
+
+      window.__cxLocPerm = function (ok) {
+        if (done) return;
+        done = true;
+        window.__cxLocPerm = null;
+        clearTimeout(timer);
+        if (!ok) {
+          reject(mk('没给位置权限 —— 用「在地图上选」也能填', 'loc'));
+          return;
+        }
+        N.locate().then(resolve, reject);
+      };
+
+      try {
+        Android.cxAskLocPermission();
+      } catch (e) {
+        if (done) return;
+        done = true;
+        window.__cxLocPerm = null;
+        clearTimeout(timer);
+        reject(mk('要权限失败：' + e, 'loc'));
+      }
+    });
+  }
+
+  /** 手机定位 → GCJ-02 → 地图挪过去（顺手把坐标填上）。 */
+  function mapHere() {
+    showToast('正在取定位…');
+    locateOnce().then(function (j) {
+      if (!j || !j.ok) {
+        showToast((j && j.msg) || '取定位失败 —— 拖动地图选一个点');
+        return;
+      }
+      var g = wgs2gcj(Number(j.lat), Number(j.lng));
+      MAP.lat = g.lat; MAP.lng = g.lng; MAP.z = 18;
+      mapSync(); mapPaint();
+      showToast('定位到了（' + (j.src === 'live' ? '刚取的' : '上次的') + '，精度约 ' +
+                Math.round(Number(j.acc) || 0) + ' 米）—— 不准就拖一下准星');
+    }).catch(function (e) {
+      showToast(msgOf(e) || '取定位失败 —— 拖动地图选一个点');
+    });
+  }
+
+  /** 拖动：按下记起点，移动时按像素反推中心经纬度。 */
+  function mapBindDrag() {
+    var v = D.mapView;
+    function start(x, y) { MAP.drag = { x: x, y: y }; }
+    function move(x, y) {
+      if (!MAP.drag) return;
+      MAP.cx -= (x - MAP.drag.x);
+      MAP.cy -= (y - MAP.drag.y);
+      MAP.drag = { x: x, y: y };
+      MAP.lng = invX(MAP.cx, MAP.z);
+      MAP.lat = invY(MAP.cy, MAP.z);
+      mapPaint();
+    }
+    function stop() { MAP.drag = null; }
+
+    if (window.PointerEvent) {
+      v.addEventListener('pointerdown', function (ev) { start(ev.clientX, ev.clientY); });
+      v.addEventListener('pointermove', function (ev) {
+        if (MAP.drag) ev.preventDefault();
+        move(ev.clientX, ev.clientY);
+      });
+      v.addEventListener('pointerup', stop);
+      v.addEventListener('pointercancel', stop);
+      v.addEventListener('pointerleave', stop);
+    } else {
+      v.addEventListener('touchstart', function (ev) {
+        var t = ev.touches[0]; if (t) start(t.clientX, t.clientY);
+      }, { passive: true });
+      v.addEventListener('touchmove', function (ev) {
+        var t = ev.touches[0]; if (t) { ev.preventDefault(); move(t.clientX, t.clientY); }
+      }, { passive: false });
+      v.addEventListener('touchend', stop);
+      v.addEventListener('touchcancel', stop);
+      v.addEventListener('mousedown', function (ev) { ev.preventDefault(); start(ev.clientX, ev.clientY); });
+      v.addEventListener('mousemove', function (ev) { move(ev.clientX, ev.clientY); });
+      v.addEventListener('mouseup', stop);
+      v.addEventListener('mouseleave', stop);
+    }
+  }
+
+  function mapZoom(d) {
+    var z = Math.min(19, Math.max(12, MAP.z + d));
+    if (z === MAP.z) return;
+    MAP.z = z;
+    mapSync();
+    mapPaint();
+  }
+
   /* ---------------------------------------------------------------- 扫码 */
 
   var SCAN = { stream: null, timer: 0, canvas: null, ctx: null, aid: '', mode: '' };
@@ -3911,6 +4387,7 @@
     S.cap = null;
     S.faceMsg = '';
     if (D) { D.mask.hidden = true; D.pg.hidden = true; }
+    mapClose();
     S.page = 'sign';
     S.open = false;
   }
@@ -4023,6 +4500,8 @@
       unent: unent,
       stateText: stateText,
       groupCourses: groupCourses,
+      normLatLng: normLatLng,
+      wgs2gcj: wgs2gcj,
       /* 这两个是「主账号被别人顶掉」那套对账逻辑的核心，纯函数式地依赖
          Android 的那三个接口，所以对拍脚本里能直接喂假罐子验它。 */
       seedMain: seedMain,
