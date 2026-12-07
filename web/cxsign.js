@@ -684,8 +684,16 @@
           /* 不是 JSON 只有两种可能：被踢回登录页（auth），或者接口改版（parse）。
              认不出登录页就说「改版了」是假话 —— 用户会去等更新，而该做的是重连。 */
           if (/用户登录|passport2|请先登录/i.test(t)) {
-            var e = mk('这个账号的登录态过期了 —— 去「账号」里重新登录一次', 'auth');
-            throw e;
+            /* 服务端把我们当没登录。两种完全不同的原因，说法要分开：
+               罐子 0 条 = 这边压根没把 cookie 灌进去（拷贝判据的锅）；
+               罐子有 cookie 还被踢 = cookie 本身过期了。 */
+            var n = jarCount(dumpCookies());
+            if (!n) {
+              throw mk('签到罐子里一条 cookie 都没有 —— 在「账号」里登录一次'
+                       + '（或点账号右侧的「账号」重新选一次）再签', 'auth');
+            }
+            throw mk('这个账号的登录态过期了 —— 去「账号」里重新登录一次'
+                     + '（罐子里 ' + n + ' 条 cookie，服务端说：' + mdText(r) + '）', 'auth');
           }
           throw mk('活动列表不是 JSON（' + mdText(r) + '）', 'parse');
         }
@@ -832,7 +840,12 @@
   function dumpStudyCookies() {
     var live = '[]';
     try { live = String(window.Android.cxDumpCookies() || '[]'); } catch (e) { live = '[]'; }
-    if (live && live !== '[]' && live.indexOf('"UID"') >= 0) return live;
+    /* 🔴 2026-12-07：原来只认 `"UID"` 这一个名字。实测有环境只下发 `_uid`
+       （jarUid 那边也是 `_uid` 优先），于是这里判成空罐 → 账号记录拿不到
+       cookie → 签到罐子是空的 → mobilelearn 回登录页 → 界面上写「登录态过期」。
+       三个名字里有一个就算有登录态。 */
+    if (live && live !== '[]' &&
+        (live.indexOf('"UID"') >= 0 || live.indexOf('"_uid"') >= 0 || live.indexOf('"vc3"') >= 0)) return live;
     try {
       var disk = String(window.Android.cxLoad() || '');
       if (disk && disk !== '[]') return disk;
@@ -931,6 +944,14 @@
    *  一次请求后就有。这是**唯一**能不联网就核对「这份 cookie 是谁的」的办法 ——
    *  「主账号变成马京奥」那个 bug 就是因为只认账号记录里的名字，没认这份 cookie。
    *  解析失败返回 ''，调用方当成「不知道」处理，不要当成「不匹配」。 */
+  /** 一罐 cookie 有多少条。0 = 空罐（比「登录态过期」更准确的说法）。 */
+  function jarCount(json) {
+    try {
+      var a = JSON.parse(String(json || '[]'));
+      return (a && a.length) || 0;
+    } catch (e) { return 0; }
+  }
+
   function jarUid(json) {
     try {
       var a = JSON.parse(String(json || '[]'));
@@ -1101,7 +1122,11 @@
     if (a.seeded && !a.seedConflict) return a;
     var jar = dumpStudyCookies();
     var juid = jarUid(jar);
-    if (!jar || jar === '[]') { a.seeded = true; accountsSave(); return a; }
+    /* 🔴 2026-12-07：空罐时**不要**记 seeded。以前这里写了 seeded，
+       于是「学习」页那一刻还没登录（或罐子读不到）之后，这个 _main 就永久
+       是空 cookie —— 明明后来登录了，它也不会再拷一次，表现就是「刚登录
+       还说过期」，只有手动重登才能解。不记 seeded = 每次打开都重试一次。 */
+    if (!jar || jar === '[]') { accountsSave(); return a; }
 
     if (a.puid && juid && juid !== a.puid) {
       /* 「学习」页现在是另一个人。不拷 —— 拷了就等于把这个账号的登录态
