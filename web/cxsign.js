@@ -187,8 +187,12 @@
 
     who: null,              // 当前账号的身份 {puid, name, fid, uname, clientId, at}
     deviceCode: '',         // 当前账号的设备码
-    courses: [],
-    acts: [],
+    courses: [],            // 查到的课程列表（只查课，不查签到）
+    coursesAt: 0,           // 课程列表是什么时候拉的（秒）
+    cur: null,             // 当前选中的那门课（null = 还在课程列表）
+    acts: [],              // 当前这门课的签到活动
+    actsAt: 0,             // 这门课活动是什么时候拉的
+    actMsg: '',            // 这门课自己的进度/提示
     scanAt: 0,
     scanMsg: '',
     scanFail: '',
@@ -231,6 +235,29 @@
     });
   }
 
+  /* 学习通返回的课程名、活动名是**已经 HTML 转义过的**（真账号里有一门叫
+     「嵌入式系统计2024-456&amp;计专升本2025」，原文就是 &amp;）。直接 esc()
+     会二次转义成 &amp;amp;，界面上就显示成「&amp;」。所以先解一层再转义。 */
+  function unent(s) {
+    return String(s == null ? '' : s).replace(/&(#\d+|#x[0-9a-f]+|[a-z]+);/gi, function (m, b) {
+      var l = String(b).toLowerCase();
+      if (l === 'amp') return '&';
+      if (l === 'lt') return '<';
+      if (l === 'gt') return '>';
+      if (l === 'quot') return '"';
+      if (l === 'apos') return "'";
+      if (l === 'nbsp') return ' ';
+      if (l.charAt(0) === '#') {
+        var n = l.charAt(1) === 'x' ? parseInt(l.slice(2), 16) : parseInt(l.slice(1), 10);
+        return isNaN(n) ? m : String.fromCharCode(n);
+      }
+      return m;
+    });
+  }
+
+  /** 解一层实体再转义 —— 名字类文本都走这个。 */
+  function escT(s) { return esc(unent(s)); }
+
   function nowSec() { return Math.floor(Date.now() / 1000); }
 
   /** 造一个「能显示给人看」的错。kind 只用来决定文案口气，不改逻辑。 */
@@ -248,6 +275,16 @@
   function patch2(n) { return n < 10 ? '0' + n : '' + n; }
 
   /** 秒 → 「还剩 3 分」/「刚刚」/「已过期」。 */
+  /* 卡片右上角那句状态。
+     以前直接用 `act.state`（学习通给的 nameTwo），它经常是空串 —— 于是
+     `state || '进行中'` 会把**已经结束**的那几条也写成「进行中 · 已结束」，
+     自相矛盾。真账号里 361 条历史签到全是这样，满屏「进行中」。 */
+  function stateText(act) {
+    if (act.live === false) return '已结束';
+    if (act.live === true && act.startAt && act.startAt > nowSec()) return '还没开始';
+    return trim(act.state) || '进行中';
+  }
+
   function leftText(act, now) {
     if (!act.endAt) return '';
     /* 🔴 一律用秒：act.endAt 来自学习通的 startTime/endTime，是 10 位秒。
@@ -341,6 +378,15 @@
 
   function json(r) {
     try { return JSON.parse(String((r && r.body) || '')); } catch (e) { return null; }
+  }
+
+  /** 「刚刚 / N 分钟前」—— 列表是什么时候拉的，只给人一个「新不新」的感觉。 */
+  function agoText(at) {
+    var d = nowSec() - (at || 0);
+    if (!at || d < 5) return '刚刚';
+    if (d < 60) return d + ' 秒前';
+    if (d < 3600) return Math.floor(d / 60) + ' 分钟前';
+    return Math.floor(d / 3600) + ' 小时前';
   }
 
   function mdText(r) {
@@ -629,12 +675,17 @@
        *   · 开始 20 分钟内（参考 checkCourseHaveAvailableActivity 的口径）；
        *   · **或者**还没到结束时间 —— 老师发一场 30 分钟的签到，第 25 分钟
        *     才是最常见的情况，按 20 分钟砍掉它等于「眼睁睁看着签不了」。 */
-      if (String(a.status) !== '1') continue;
-      var start = Number(a.startTime) || 0;
-      var end = Number(a.endTime) || 0;
-      var byWindow = !!start && start + ACT_AVAIL_MS > nowMs;
-      var byEnd = !!end && end > nowMs;
-      if (!byWindow && !byEnd) continue;
+      /* 这里**不再按 status / 时间筛**。
+         ============================================================
+         参考实现的课程详情页（screen/CourseDetailScreen.kt:317-352）把
+         `signActivities` 原样列完，只靠卡片状态区分「已结束」；判定
+         「现在能不能签」是 `checkCourseHaveAvailableActivity` 的事。
+         我们以前用的正是后者（status==1 且 20 分钟内），结果：一门课 361 条
+         历史签到只留下 1 条 —— 打开课程什么都看不到，还会以为「查不到签到」。
+         现在照参考把整门课都列出来，只把「还能不能点」交给下面的 `live`。 */
+      var startAt = Number(a.startTime) || 0;
+      var endAt = Number(a.endTime) || 0;
+      var live = !!((startAt && startAt + ACT_AVAIL_MS > nowMs) || (endAt && endAt > nowMs));
       var aid = trim(a.id);
       if (!aid) continue;
       var s = SIGNS[trim(a.otherId)] || { k: 'other', n: '活动', tip: '这个形式暂不支持。' };
@@ -650,8 +701,9 @@
         kindName: s.n,
         tip: s.tip,
         state: trim(a.nameTwo),
-        startAt: Math.floor(start / 1000),          // 秒
-        endAt: end ? Math.floor(end / 1000) : 0,    // 秒
+        startAt: Math.floor(startAt / 1000),        // 秒
+        endAt: endAt ? Math.floor(endAt / 1000) : 0,  // 秒
+        live: !!live,                                // 现在还能不能签（照参考：能点就交给它）
         /* 🔴 ext 是新增链路唯一的新参数，丢了它 preSign 会回「校验失败」。
            来源照抄参考实现：`jsonResult.getJSONObject("ext")` —— 也就是
            **这门课那一份** `data.ext`，不是活动自己的。接口只在课级给，
@@ -2190,6 +2242,8 @@
 
     /* 选位置（位置签到那一档）。药丸按钮，一行放两三个，
        点一下就把坐标填进去 —— 比让人对着 10 位数字敲一遍靠谱。 */
+    '.cxm-crumb{display:flex;align-items:center;gap:8px;margin:0 0 10px}',
+    '.cxm-crumb span{font-size:13px;color:var(--cxm-sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '.cxm-spots{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 2px}',
     '.cxm-spot{flex:none;height:44px;padding:0 14px;border-radius:999px;font-size:13px;',
     'font-family:inherit;color:var(--text);background:var(--row-bg);border:1px solid var(--line-strong)}',
@@ -2500,9 +2554,9 @@
     h.push('<div class="cxm-act" data-aid="' + esc(act.id) + '">');
     h.push('<div class="cxm-act-h" data-cx="open" data-aid="' + esc(act.id) + '">');
     h.push('<div class="cxm-act-t">');
-    h.push('<div class="cxm-act-name">' + esc(act.course ? act.course + ' · ' : '') + esc(act.title) + '</div>');
-    h.push('<div class="cxm-act-meta">' + esc(act.state || '进行中') +
-           (left ? ' · ' + esc(left) : '') + '</div>');
+    h.push('<div class="cxm-act-name">' + escT(act.course ? act.course + ' · ' : '') + escT(act.title) + '</div>');
+    h.push('<div class="cxm-act-meta">' + esc(stateText(act)) +
+           (left && act.live !== false ? ' · ' + esc(left) : '') + '</div>');
     h.push('</div>');
     h.push('<span class="cxm-chip' + (act.kind === 'photo' ? ' warn' : '') + '">' + esc(act.kindName) + '</span>');
     h.push('</div>');
@@ -2597,7 +2651,7 @@
     h.push('<div class="cxm-btns" style="margin:4px 0 12px">');
     h.push('<button class="cxm-btn" data-cx="who"' + (S.busy ? ' disabled' : '') + '>取身份</button>');
     h.push('<button class="cxm-btn primary" data-cx="refresh"' + (S.busy ? ' disabled' : '') + '>' +
-           (S.busy ? '请稍等…' : '刷新列表') + '</button>');
+           (S.busy ? '请稍等…' : (S.cur ? '回课程列表' : '查课程')) + '</button>');
     /* 列表里没有的那一场（别的班、老师刚发）：直接扫老师的码。
        参考实现也是「码里的 aid 才算数」，不看自己的列表。 */
     h.push('<button class="cxm-btn ghost" data-cx="qrscan"' + (S.busy ? ' disabled' : '') + '>扫老师的码</button>');
@@ -2605,18 +2659,35 @@
 
     if (S.scanMsg) h.push('<div class="cxm-tip">' + esc(S.scanMsg) + '</div>');
 
-    /* 列表 */
     if (!S.who) {
       h.push('<div class="cxm-empty">先点「取身份」。<br>签到请求要带 uid/puid，' +
              '这份数据得先问一次学习通。</div>');
-    } else if (!S.acts.length) {
-      h.push('<div class="cxm-empty">' +
-             (S.scanAt ? '现在没有可以签的签到。<br>（扫了 ' + S.courses.length + ' 门课，' +
-                         '只列还在进行中的：开始 20 分钟内，或者还没到结束时间）'
-                       : '还没扫。<br>点「刷新列表」看看现在有没有。') +
+    } else if (S.cur) {
+      /* ---- 第二层：这门课的签到 ---- */
+      h.push('<div class="cxm-crumb">' +
+             '<button class="cxm-btn ghost cxm-btn-sm" data-cx="back">‹ 课程</button>' +
+             '<span>' + escT(trim(S.cur.title) || trim(S.cur.alias) || '这门课') + '</span>' +
              '</div>');
+      if (S.actMsg) h.push('<div class="cxm-tip">' + esc(S.actMsg) + '</div>');
+      if (!S.acts.length) {
+        h.push('<div class="cxm-empty">' +
+               (S.actsAt ? '这门课没有签到活动。<br>（老师发过、但学习通没给这一门）'
+                         : '还没问。<br>点「回课程列表」再进来一次。') +
+               '</div>');
+      } else {
+        for (var i2 = 0; i2 < S.acts.length; i2++) h.push(renderAct(S.acts[i2]));
+      }
     } else {
-      for (var i = 0; i < S.acts.length; i++) h.push(renderAct(S.acts[i]));
+      /* ---- 第一层：课程列表 ---- */
+      if (!S.courses.length) {
+        h.push('<div class="cxm-empty">' +
+               (S.coursesAt ? '这个账号名下没有课。' : '还没查课。<br>点「查课程」把课拉回来。') +
+               '</div>');
+      } else {
+        h.push('<div class="cxm-tip">共 ' + S.courses.length + ' 门课 —— 点一门看它的签到。' +
+               (S.coursesAt ? '（' + agoText(S.coursesAt) + '查的）' : '') + '</div>');
+        for (var i3 = 0; i3 < S.courses.length; i3++) h.push(renderCourse(S.courses[i3], i3));
+      }
     }
 
     /* 结果 */
@@ -2638,6 +2709,32 @@
            '</div>');
 
     d.body.innerHTML = h.join('');
+  }
+
+  /** 回到课程列表。已经拉到的课不再重拉 —— 回来通常是为了换一门看。 */
+  function backToCourses() {
+    S.cur = null;
+    S.acts = [];
+    S.actMsg = '';
+    S.actsAt = 0;
+    S.opened = {};
+    S.dropdown = {};
+    paint();
+  }
+
+  /** 课程行。只显示课名 + 老师/周次，不在这儿问签到 —— 点进去才问。 */
+  function renderCourse(c, idx) {
+    var t = unent(trim(c.title)) || unent(trim(c.alias)) || '（没名字）';
+    var a2 = unent(trim(c.alias));
+    var sub = a2 && a2 !== t ? a2 : '';
+    return '<div class="cxm-act" data-cx="course" data-i="' + idx + '">' +
+           '<div class="cxm-act-h">' +
+           '<div class="cxm-act-t">' +
+           '<div class="cxm-act-name">' + esc(t) + '</div>' +
+           (sub ? '<div class="cxm-act-meta">' + esc(sub) + '</div>' : '') +
+           '</div>' +
+           '<span class="cxm-chip">进</span>' +
+           '</div></div>';
   }
 
   /* ---------------------------------------------------------------- 事件 */
@@ -2689,7 +2786,23 @@
       return;
     }
 
-    if (act === 'refresh') { refresh(); return; }
+    if (act === 'refresh') {
+      /* 在课程里点它 = 回课程列表（不是重扫这门课）：「刷新列表」在两层里
+         指两件事，按当前位置决定按哪个意思办，比再加一颗按钮清楚。 */
+      if (S.cur && !S.busy) { backToCourses(); return; }
+      refresh();
+      return;
+    }
+
+    if (act === 'back') { backToCourses(); return; }
+
+    if (act === 'course') {
+      var ci = Number(el.getAttribute('data-i'));
+      var c = S.courses[ci];
+      if (c) openCourse(c);
+      return;
+    }
+
     if (act === 'acct') { openAcct(); return; }
 
     if (act === 'app') {
@@ -2955,6 +3068,17 @@
 
   /* ---------------------------------------------------------------- 刷新 */
 
+  /**
+   * 查课。**只查课，不查签到** —— 这是原项目的流程：
+   *   登录 → 课程列表 → 选中一门课 → 才问这门课的签到。
+   *
+   * 为什么不能一次扫完（以前就是那样）：
+   *   · 一门课的活动列表要 0.4 秒（限流），49 门课就是 20 秒，中间只看到
+   *     一句「正在问第 12/49 门」；用户以为卡住了，其实是正常。
+   *   · 更要紧的是**口径**：一次扫完只能把「进行中」的挑出来，结果一门课
+   *     361 条历史签到只显示 1 条 —— 打开课程什么都看不到，就以为「查不到」。
+   *     原项目是「这门课有哪些签到（含已结束）」，我们照它来。
+   */
   function refresh() {
     if (S.busy) return;
     var acct = curAcct();
@@ -2967,68 +3091,136 @@
     S.scanFail = '';
     /* 上一轮的签退卡跟着旧列表一起作废 —— 重扫之后该由新数据说话 */
     S.signOut = null;
+    S.cur = null;
+    S.acts = [];
+    S.actMsg = '';
     S.scanMsg = '正在问课程列表…';
     paint();
 
-    /* 🔴 整段扫描都在**这个账号的罐子**里跑：课程列表和每门课的活动列表
-       都是「按 cookie 认人」的，罐子不对，扫的就是别人的课，而界面还写着
-       「账号：某某」—— 那种错不会报，只会把别人的签到签成自己的。 */
-    var scanned = 0;
-    withAcct(acct, function () {
-      /* 扫之前先对一次账：罐子里要是别人，扫出来的课是别人的，
-         界面上却写着「账号：某某」—— 那种错不会报错。 */
-      return verifyJar(S.who).then(function () {
-        return N.courses(N.signHttp);
-      }).then(function (list) {
-        S.courses = (list || []).filter(function (c) {
-          return c && c.courseId && c.classId;
-        }).slice(0, MAX_COURSE);
-        if (!S.courses.length) {
-          throw mk('这个账号名下没读到课 —— 登录态可能过期了，去「账号」里看它一眼', 'auth');
-        }
-
-        var acts = [];
-        var i = 0;
-
-        /* 一门一门来：cxHttp 自己有限流（约 0.45 秒一发），并发没有意义，
-           而且并发更容易被认成脚本。 */
-        function step() {
-          if (i >= S.courses.length) {
-            acts.sort(function (x, y) { return y.startAt - x.startAt; });
-            S.acts = acts.slice(0, MAX_ACT);
-            scanned = S.courses.length;
-            S.scanAt = nowSec();
-            S.busy = false;
-            S.scanMsg = '';
-            /* 有课没读出来就提一句，并说清「这不是没签到，是没读到」——
-               这两句话在用户眼里差一个「我该不该再点一次」。 */
-            if (S.scanFail) {
-              note(null, '有 ' + S.courses.length + ' 门课里的一部分没读出来（' +
-                         S.scanFail + '）—— 这不代表没有签到，可以再刷一次。', 'info');
-            }
-            paint();
-            return Promise.resolve();
-          }
-          var c = S.courses[i++];
-          S.scanMsg = '正在问第 ' + i + '/' + S.courses.length + ' 门课：' +
-                      (trim(c.title) || trim(c.alias) || '（没名字）');
-          paint();
-          return activeList(c, S.who).then(function (rows) {
-            for (var k = 0; k < rows.length; k++) acts.push(rows[k]);
-            return step();
-          });
-        }
-        return step();
+    runCourses(acct).catch(function (e) {
+      if (!isAuthError(e) || !canReLogin(acct)) throw e;
+      S.scanMsg = '登录态过期了，正在用存下的密码重登一次…';
+      paint();
+      return reLogin(acct).then(function (ok) {
+        if (!ok) throw e;
+        return runCourses(acct);
       });
     }).catch(function (e) {
       S.busy = false;
       S.scanMsg = '';
-      /* native.js 的 cxCourses 是给「学习」页写的，它那句「点『重新连接』」
-         在这个面板里指不到任何按钮 —— 换成这里真能做的那件事。 */
       note(null, msgOf(e).replace(/点「重新连接」再试一次/, '去「账号」里重新登录一次'), 'err');
-      if (scanned) note(null, '已经问了 ' + scanned + ' 门课。', 'info');
+      if (isAuthError(e)) note(null, diagLine(), 'info');
       paint();
     });
+
+    /* 课程列表。所有请求都在**这个账号的罐子**里跑：课程列表和活动列表都是
+       「按 cookie 认人」的，罐子不对，读到的就是别人的课，而界面还写着
+       「账号：某某」—— 那种错不会报，只会把别人的签到签成自己的。 */
+    function runCourses(a) {
+      return withAcct(a, function () {
+        return verifyJar(S.who).then(function () {
+          return N.courses(N.signHttp);
+        }).then(function (list) {
+          S.courses = (list || []).filter(function (c) {
+            return c && c.courseId && c.classId;
+          }).slice(0, MAX_COURSE);
+          if (!S.courses.length) {
+            throw mk('这个账号名下没读到课 —— 登录态可能过期了，去「账号」里看它一眼', 'auth');
+          }
+          S.coursesAt = nowSec();
+          S.busy = false;
+          S.scanMsg = '';
+          paint();
+        });
+      });
+    }
+  }
+
+  /**
+   * 选中一门课，问它的签到。
+   *
+   * 这里**不再按 status / 时间过滤**：原项目的课程详情页是把这门课的签到
+   * 原样列完（已结束的也列，只是状态不同），点不点得动由 `live` 决定。
+   * 之前按「进行中」筛，一门课 361 条只剩 1 条 —— 这就是「查不到签到」。
+   */
+  function openCourse(course) {
+    if (S.busy) return;
+    var acct = curAcct();
+    S.who = whoOf(acct);
+    if (!S.who) { showToast('先取一次身份（或者去「账号」里加一个）'); return; }
+    S.busy = true;
+    S.cur = course;
+    S.acts = [];
+    S.actMsg = '正在问「' + (trim(course.title) || trim(course.alias) || '这门课') + '」的签到…';
+    paint();
+
+    runActs(acct).catch(function (e) {
+      if (!isAuthError(e) || !canReLogin(acct)) throw e;
+      S.actMsg = '登录态过期了，正在用存下的密码重登一次…';
+      paint();
+      return reLogin(acct).then(function (ok) {
+        if (!ok) throw e;
+        return runActs(acct);
+      });
+    }).catch(function (e) {
+      S.busy = false;
+      S.actMsg = '';
+      note(null, msgOf(e).replace(/点「重新连接」再试一次/, '去「账号」里重新登录一次'), 'err');
+      if (isAuthError(e)) note(null, diagLine(), 'info');
+      paint();
+    });
+
+    function runActs(a) {
+      return withAcct(a, function () {
+        return activeList(course, S.who);
+      }).then(function (rows) {
+        var list = (rows || []).slice();
+        list.sort(function (x, y) { return y.startAt - x.startAt; });
+        S.acts = list.slice(0, MAX_ACT);
+        S.actsAt = nowSec();
+        S.busy = false;
+        S.actMsg = '';
+        paint();
+      });
+    }
+  }
+
+  /** 这条错误是不是「登录态过期」那一类。 */
+  function isAuthError(e) {
+    var k = e && e.kind;
+    if (k === 'auth') return true;
+    return /登录态|登录过期|重新登录|没认出这个账号/.test(String((e && e.message) || ''));
+  }
+
+  /** 这个账号能不能自己重登：得存了手机号密码（从「学习」拷来那份没有）。 */
+  function canReLogin(acct) {
+    if (!acct) return false;
+    if (acct.phone && acct.pwd) return true;
+    return !!acct.main;
+  }
+
+  /**
+   * 一行现场，给「报了什么错、但看不出来为什么」的时候用。
+   *
+   * 只读，不改任何东西；不联网。它存在的理由：上一轮「登录态过期」查了半天，
+   * 因为界面上只有一句报错，看不出罐子里到底有没有东西、走的是哪条通道。
+   */
+  function diagLine() {
+    var parts = [];
+    try {
+      parts.push('通道 ' + (typeof window.Android.signReq2 === 'function' ? '签到罐' : '旧包/主罐'));
+    } catch (e) { parts.push('通道 ?'); }
+    var jar = '[]';
+    try { jar = dumpCookies(); } catch (e) { jar = '[]'; }
+    var n = 0;
+    try { n = (JSON.parse(jar) || []).length; } catch (e) { n = -1; }
+    parts.push('罐里 ' + (n < 0 ? '读不出' : n + ' 条'));
+    var uid = jarUid(jar);
+    parts.push('_uid ' + (uid ? uid : '没有'));
+    try {
+      parts.push('signHasLogin ' + (window.Android.cxSignHasLogin() ? '1' : '0'));
+    } catch (e) { /* 老包没有这条 */ }
+    return '现场：' + parts.join(' · ');
   }
 
   /* ==================================================================
@@ -3138,6 +3330,11 @@
     h.push('<div class="cxm-sep"></div>');
     h.push('<div class="cxm-btns">');
     h.push('<button class="cxm-btn primary" data-cx="ause" data-id="' + esc(a.id) + '">切换到这个账号</button>');
+    /* 「重新登录」= 用这个账号自己存着的手机号密码真登一次，罐子清空重建。
+       它和「切换到这个账号」不是一回事：那个只是把这罐旧 cookie 灌回去，
+       过期了照样过期。之前没有这颗按钮，界面上写着「去「账号」里重新登录一次」，
+       点进来却找不到能重登的地方 —— 那句提示等于骂人。 */
+    h.push('<button class="cxm-btn ghost" data-cx="arelogin" data-id="' + esc(a.id) + '">重新登录</button>');
     if (a.id !== MAIN_ID) {
       h.push('<button class="cxm-btn" data-cx="adel" data-id="' + esc(a.id) + '">删除</button>');
     }
@@ -3241,6 +3438,51 @@
       S.loginMsg = '';
       renderAcct();
       showToast('切到「' + (a.name || a.phone) + '」了');
+      return;
+    }
+
+    if (act === 'arelogin' && a) {
+      /* 真登一次。注意不能顺手 syncCookies(a)：登录失败时罐子是空的，
+         写回账号表就把这个账号的 cookie 抹了 —— 那比不登还糟。 */
+      if (S.loginBusy) return;
+      if (!canReLogin(a)) {
+        showToast('这个账号没存手机号密码，没法重登 —— 在下面填一次再登');
+        S.acctEdit = a.id;
+        renderAcct();
+        return;
+      }
+      S.loginBusy = true;
+      S.pgMsg = '正在重新登录 ' + (a.name || a.phone || '这个账号') + '…';
+      renderAcct();
+      reLogin(a).then(function (ok) {
+        S.loginBusy = false;
+        if (!ok) {
+          S.pgMsg = '重新登录没成功 —— 密码可能改了，或者这次要图形验证码';
+          renderAcct();
+          return;
+        }
+        return fetchWho().then(function (w) {
+          if (w) {
+            a.puid = String(w.puid || a.puid || '');
+            a.name = trim(w.name) || a.name || '';
+            a.fid = trim(w.fid) || a.fid || '';
+            a.uname = trim(w.uname) || a.uname || '';
+            a.clientId = trim(w.clientId) || a.clientId || '';
+            a.seedConflict = '';
+          }
+          a.jarUid = '';
+          a.at = nowSec();
+          syncCookies(a);
+          S.pgMsg = '重新登录好了' + (a.name ? '：' + a.name + '（puid ' + a.puid + '）' : '');
+          S.acts = [];
+          S.scanAt = 0;
+          renderAcct();
+        });
+      }).catch(function (e) {
+        S.loginBusy = false;
+        S.pgMsg = '重新登录失败：' + msgOf(e);
+        renderAcct();
+      });
       return;
     }
 
@@ -3695,6 +3937,8 @@
       distM: distM,
       spotsLoad: spotsLoad,
       jarUid: jarUid,
+      unent: unent,
+      stateText: stateText,
       /* 这两个是「主账号被别人顶掉」那套对账逻辑的核心，纯函数式地依赖
          Android 的那三个接口，所以对拍脚本里能直接喂假罐子验它。 */
       seedMain: seedMain,

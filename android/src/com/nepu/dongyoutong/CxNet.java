@@ -215,6 +215,21 @@ public final class CxNet {
                 if (name.isEmpty() || val.isEmpty()) continue;
                 try {
                     HttpCookie ck = new HttpCookie(name, val);
+                    /* 🔴 2026-12-07：必须显式压成 version 0。
+                       `new HttpCookie(name, value)` 默认就是 version 1，而 v1 在
+                       HttpURLConnection 发出去的 Cookie 头长这样：
+
+                         $Version="1"; _uid="344719764";$Path="/";$Domain=".chaoxing.com"
+
+                       —— 开头多一个 $Version，每个值还被加了引号。学习通那边
+                       解不出 _uid，就当没登录（课程列表直接回「请重新登录」）。
+                       压成 v0 之后才是 `_uid=344719764; vc3=…` 这种正常形态。
+
+                       为什么只在这里疼：从真实响应 Set-Cookie 进来的 cookie 本来
+                       就是 v0，只有我们手工 new 出来再 store.add 的这些会变成 v1。
+                       「学习」页那份平时靠重登刷新，所以偶尔也能用；签到这边
+                       每换一次账号都要手工重建一遍，就百分百踩上。 */
+                    ck.setVersion(0);
                     String dom = o.optString("domain", "");
                     if (!dom.isEmpty()) ck.setDomain(dom);
                     String p = o.optString("path", "/");
