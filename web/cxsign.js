@@ -115,6 +115,9 @@
   /* 滑块的 captchaId 是学习通前端写死的（参考实现同样硬编码）。 */
   var CAPTCHA_ID = 'Qt9FIw9o4pwRjOyqM6yizZBh682qN2TU';
   var CAPTCHA_VER = '1.1.20';
+  /* 缺口块：56x160 的 PNG，真正有像素的拼图从 x=2 开始（alpha bbox 2..53 /
+     y 69..120）。它整张画布的**左边缘**就是服务端要的那个 x —— 所以我们把这张
+     图按原图坐标摆在哪个 x，就提交哪个 x，中间不做任何加减（见 capgo）。 */
 
   /* 暗门：在「功能」页标题上长按 3 秒。
      原来是一秒内连点五次 —— 那个手势在手机上不牢：手指稍慢就断，且五次
@@ -1575,8 +1578,41 @@
     });
   }
 
-  /** 打开系统文件选择器，拿到一张图（dataURL）。 */
+  /**
+   * 选一张图，返回 dataURL。
+   *
+   * 🔴 主 WebView **没实现 `onShowFileChooser`**，下面那段 `<input type=file>`
+   *    在 App 里点了是**没反应**的（不报错、不回回调，Promise 永远悬着）。
+   *    所以优先走 `N.pickImage()`（原生 Intent 选图，回 base64），
+   *    只有网页版没有原生通道时才退到 `<input type=file>`。
+   */
+  /**
+   * 从 base64 的头几个字节认图片类型。
+   *
+   * 🔴 以前这里写死 `data:image/jpeg;base64,` —— 用户在相册里挑一张**截图**
+   *    （PNG）就中招：`new Image()` 拿着 jpeg 的 MIME 去解 PNG 字节，部分
+   *    WebView 直接 onerror，界面报「这张图打不开（换一张试试）」，而图本身
+   *    是好的。类型只能看魔数，相册给的 MIME 和扩展名都不可信。
+   */
+  function imgMime(b64) {
+    var s = String(b64 || '').slice(0, 12);
+    if (s.indexOf('iVBORw0KGgo') === 0) return 'image/png';   /* \x89PNG\r\n\x1a\n */
+    if (s.indexOf('R0lGOD') === 0) return 'image/gif';        /* GIF8 */
+    if (s.indexOf('UklGR') === 0) return 'image/webp';        /* RIFF */
+    return 'image/jpeg';                                     /* \xff\xd8\xff */
+  }
+
   function pickImage() {
+    if (N && typeof N.pickImage === 'function') {
+      return N.pickImage().then(function (b64) {
+        if (!b64) throw mk('没选到图片', 'pick');
+        return 'data:' + imgMime(b64) + ';base64,' + b64;
+      });
+    }
+    return pickImageByInput();
+  }
+
+  function pickImageByInput() {
     return new Promise(function (resolve, reject) {
       var inp = document.createElement('input');
       inp.type = 'file';
@@ -1648,7 +1684,12 @@
   }
 
   function captchaConf() {
-    var u = K.CAP_CONF + '?captchaId=' + encodeURIComponent(CAPTCHA_ID)
+    /* 🔴 `callback=cx_captcha_function` 是**必需**参数，不是随便带的：
+       不带它服务端直接回 `{"10013":"CALLBACK ERROR"}`（不是 4xx，是 200），
+       于是下面取 `t` 取不到，界面报「拿不到验证码配置」——
+       参考实现里这个 callback 是写死在 URL 常量上的。 */
+    var u = K.CAP_CONF + '?callback=cx_captcha_function'
+          + '&captchaId=' + encodeURIComponent(CAPTCHA_ID)
           + '&_=' + Date.now();
     return http('GET', u, '', K.REF).then(function (r) {
       var j = stripJsonp(r && r.body);
@@ -1676,17 +1717,33 @@
     return http('GET', u, '', referer).then(function (r) {
       var j = stripJsonp(r && r.body);
       var vo = (j && j.imageVerificationVo) || {};
-      var shade = vo.shadeImage || '';
-      var cut = vo.cutoutImage || '';
+      var shade = String(vo.shadeImage || '');
+      var cut = String(vo.cutoutImage || '');
       if (!shade) throw mk('验证码图片没拿到（可能过点了，再试一次）', 'captcha');
-      return { token: token, iv: iv, t: String(t), shade: shade, cutout: cut };
+      /* 🔴 两件事都得照服务端说的来：
+         ① `shadeImage` 现在回的是**图片地址**（`https://captcha-b.chaoxing.com/
+            slide/big/xxx.jpg`），不是 base64 —— 老代码按 base64 拼前缀，
+            拼出来是个坏图，界面上什么都看不见；
+         ② 交答案要用**响应里那个 token**（`j.token`），不是我们算的那个 ——
+            参考实现 ChaoxingCaptchaDataEntity 存的就是 jsonResult.getString("token")。 */
+      return {
+        token: String((j && j.token) || '') || token,
+        iv: iv,
+        t: String(t),
+        shade: shade,
+        cutout: cut,
+        isUrl: /^https?:\/\//i.test(shade)
+      };
     });
   }
 
   /** 交答案（x 是相对原图的像素），返回 validate。 */
   function captchaAnswer(c, x, referer) {
     var arr = JSON.stringify([{ x: Math.round(x) }]);
-    var u = K.CAP_RES + '?captchaId=' + encodeURIComponent(CAPTCHA_ID)
+    /* 同样必须带 callback，否则 200 + `{"10013":"CALLBACK ERROR"}`，
+       解析出来没有 result，界面报「验证码没过」——看着像点歪了，其实是没带参数。 */
+    var u = K.CAP_RES + '?callback=cx_captcha_function'
+          + '&captchaId=' + encodeURIComponent(CAPTCHA_ID)
           + '&type=slide'
           + '&token=' + encodeURIComponent(c.token)
           + '&textClickArr=' + encodeURIComponent(arr)
@@ -1875,6 +1932,25 @@
     carry = carry || {};
     var acct = curAcct();
 
+    /* ⓪ 人脸：账号里没有照片就**挡在滑块之前**。
+     *
+     *   顺序在这里是有意义的。以前是「先拉滑块、点完再说人脸」，而
+     *   faceEncOf 在 acct.faceObjectId 为空时同步 throw —— 用户点完滑块
+     *   才被告知「这个账号还没设人脸照片」，白点一次（那个 token 也作废了，
+     *   得重新拉图）。先说清楚再动手，是这里唯一正确的顺序。
+     *
+     *   只做静态判断（有没有照片），不联网：真取 enc 需要 cookie 罐子里的
+     *   会话，而且要在滑块过了之后才值得花那一次请求。
+     */
+    if (Number(info.openCheckFaceFlag) === 1 && !carry.face &&
+        (!acct || !acct.faceObjectId)) {
+      S.busy = false;
+      S.wait = { aid: act.id, kind: 'face' };
+      S.scanMsg = '';
+      paint();
+      return { wait: 'face' };
+    }
+
     /* ① 滑块 */
     if (Number(info.ifNeedVCode) === 1 && !carry.validate) {
       S.busy = false;
@@ -1917,9 +1993,14 @@
           token: c.token,
           iv: c.iv,
           t: c.t,
-          img: 'data:image/png;base64,' + c.shade,
-          cut: c.cutout || '',
+          img: c.isUrl ? c.shade : ('data:image/png;base64,' + c.shade),
+          /* 缺口块同样可能是地址或 base64 —— 服务端两种都回过（2026-12-07 实测
+             拿到的是 https://captcha-b.chaoxing.com/slide/small/<hex>.jpg）。 */
+          cut: c.cutout
+            ? (/^https?:\/\//i.test(c.cutout) ? c.cutout : 'data:image/png;base64,' + c.cutout)
+            : '',
           x: 0,
+          hit: null,   /* 缺口块左边缘，原图像素坐标；null = 还没点 */
           w: 0
         };
         /* 点选坐标是相对**原图**的像素，不是屏幕像素 —— 量一下原图宽度 */
@@ -2376,6 +2457,10 @@
     '.cxm-cap .cxm-capx{position:absolute;top:0;bottom:0;width:2px;background:var(--accent);',
     'box-shadow:0 0 6px var(--accent-glow)}',
     '.cxm-cap.tap{outline:2px solid var(--accent)}',
+    /* 缺口那一块：跟着手指摆，靠它把「左边缘」对进缺口里。
+       只给人看，不接事件（点了要落到下面那张大图上）。 */
+    '.cxm-cap .cxm-capc{position:absolute;top:0;height:100%;width:auto;pointer-events:none;',
+    'filter:drop-shadow(0 0 2px rgba(0,0,0,.45))}',
 
     /* 照片选择 */
     '.cxm-photo{display:flex;gap:10px;align-items:center;margin:10px 0}',
@@ -2567,15 +2652,50 @@
     var h = [];
     if (w.kind === 'captcha') {
       var c = S.cap;
-      h.push('<div class="cxm-tip">' + esc(w.msg || '要过一下滑块：点图里缺口的位置') + '</div>');
+      var cwid = (c && c.w) || 320;
+      /* 这里原来写的是「点图里缺口的位置」，点击值直接减 8 就交上去。
+         实测（先用模板匹配求出缺口真实左边缘，再逐个试）服务端认的是缺口
+         左边缘再往左 8 像素；而用户照字面「点缺口」点的是中间，差半个缺口
+         宽，必然判错，还白烧掉一个 token（一图一 token，错了就得重拉）。
+         所以改成参考实现那套：把缺口那一块画出来，让人把它的左边缘对进缺口，
+         对准了点「就这里」。看得见的东西才对准得了。 */
+      h.push('<div class="cxm-tip">' + esc(w.msg ||
+        '点一下图里缺口的位置：这一块会出现在你点的地方，左右微调把它对进缺口，再点「就这里」') + '</div>');
       if (c && c.img) {
+        var piece = '';
+        if (c.hit != null && c.cut) {
+          /* height:100% + width:auto 让它按原图比例缩，不跟容器拉伸。
+             c.hit 是这一块的左边缘（原图像素），提交时再减 8。 */
+          piece = '<img class="cxm-capc" src="' + esc(c.cut) + '" alt="" style="left:' +
+                  (c.hit / cwid * 100) + '%">';
+        }
         h.push('<div class="cxm-cap tap" data-cx="caphit" data-aid="' + esc(act.id) + '">' +
-               '<img src="' + esc(c.img) + '" alt="滑块图">' +
-               (c.x ? '<i class="cxm-capx" style="left:' + c.x + '%"></i>' : '') +
-               '</div>');
+               '<img src="' + esc(c.img) + '" alt="滑块图">' + piece + '</div>');
+        if (c.hit != null) {
+          h.push('<div class="cxm-btns">' +
+                 '<button class="cxm-btn ghost" data-cx="capn" data-aid="' + esc(act.id) + '" data-d="-4">← 一点</button>' +
+                 '<button class="cxm-btn ghost" data-cx="capn" data-aid="' + esc(act.id) + '" data-d="4">一点 →</button>' +
+                 '<button class="cxm-btn primary" data-cx="capgo" data-aid="' + esc(act.id) + '">就这里</button>' +
+                 '</div>');
+        }
       } else {
         h.push('<div class="cxm-tip" style="color:var(--cxm-faint)">正在取图…</div>');
       }
+      return h.join('');
+    }
+    if (w.kind === 'face') {
+      /* 这一档不是「失败」，是「还差一样东西」：这个账号没有可用的脸。
+         给两条真出路 —— 去账号页设一张（本模块能用），或者用学习通 App
+         签（那边的活体检测是它自己的，我们替代不了）。 */
+      var fa = curAcct();
+      h.push('<div class="cxm-tip">' +
+             esc(w.msg || ('这一场要人脸：' + ((fa && fa.name) ? ('账号「' + fa.name + '」') : '当前账号') +
+                           '还没设人脸照片 —— 去「账号」里设一张（用学习通里那张，或者自己传一张），设好再点一次签到')) +
+             '</div>');
+      h.push('<div class="cxm-btns">');
+      h.push('<button class="cxm-btn primary" data-cx="acct">去「账号」设一张</button>');
+      h.push('<button class="cxm-btn ghost" data-cx="app">用学习通签</button>');
+      h.push('</div>');
       return h.join('');
     }
     if (w.kind === 'photo') {
@@ -3083,29 +3203,79 @@
       var ratio = (ev.clientX - box.left) / box.width;
       if (ratio < 0) ratio = 0;
       if (ratio > 1) ratio = 1;
-      var px = Math.round(ratio * (cap.w || box.width));
-      cap.x = Math.round(ratio * 100);
+      /* 量一下原图宽度：服务端要的 x 是**原图像素**（320 宽那套），不是屏幕像素。 */
+      var cwid2 = cap.w || 320;
+      var hit = Math.round(ratio * cwid2);
+      if (hit < 0) hit = 0;
+      if (hit > cwid2 - 1) hit = cwid2 - 1;
+      cap.hit = hit;
       paint();
+      return;
+    }
+
+    /* 左右微调：手指在 320 宽的图上点，误差十几像素很正常，而服务端只认
+       几像素的容差（实测偏 12 就判错）。给两颗按钮把块挪过去，比重新拉一张图快。 */
+    if (act === 'capn') {
+      var cn = S.cap;
+      if (!cn || cn.aid !== aid || cn.hit == null) return;
+      var d = Number(el.getAttribute('data-d')) || 0;
+      var cwid3 = cn.w || 320;
+      var nh = Math.round(cn.hit) + d;
+      if (nh < 0) nh = 0;
+      if (nh > cwid3 - 1) nh = cwid3 - 1;
+      cn.hit = nh;
+      paint();
+      return;
+    }
+
+    /* 「就这里」：把块摆到的地方交上去。 */
+    if (act === 'capgo') {
+      var cp = S.cap;
+      if (!cp || cp.aid !== aid || cp.hit == null) { showToast('先点一下图，把块摆上去'); return; }
+      var cw4 = cp.w || 320;
+      /* 提交的就是这张图的**画布左边缘**，不加不减。
+       *
+       * 2026-12-07 用真接口实测（答案一个 token 只能交一次，所以只能逐张试）：把
+       * 缺口块贴在原图上、求出它该在的 x，直接交这个 x —— 四次吻合的图全部
+       * result:true（x=223 / 186 / 121 / 155）；同一批里 x±2、±4、±8 一次都没过。
+       * 所以服务端要的就是这个数，没有额外补偿。
+       *
+       * 参考实现那句 (sliderPosition / sliderMaxValue) * 280f - 8 里的 -8 不是坐标
+       * 补偿，是**滑块的把手**宽度的视觉补偿（拿手去对左边缘，手本身有宽度）；
+       * 我们这里是让人直接摆那块图，没有把手，就不该借这个 -8。早前那版借了，
+       * 结果就是「怎么点都不对，还每次白烧一个 token」。 */
+      var px = Math.round(cp.hit);
+      if (px < 0) px = 0;
+      if (px > cw4 - 1) px = cw4 - 1;
       S.busy = true;
       S.scanMsg = '正在对滑块…';
       paint();
       /* 交答案也要在**这个账号的罐子**里发：captcha 的 token 是和那次 preSign
          的 referer 绑在一起的，用主账号的 cookie 去交，服务端会当陌生人。 */
       withAcct(curAcct(), function () {
-        return captchaAnswer(cap, px, preSignUrlOf(a, whoOf(curAcct()) || S.who));
+        return captchaAnswer(cp, px, preSignUrlOf(a, whoOf(curAcct()) || S.who));
       }).then(function (validate) {
         if (!validate) throw mk('滑块没过，再点一次', 'captcha');
         note(a, '滑块过了，继续签', 'info');
-        /* 🔴 先把 busy 放掉再调 signOne —— signOne 开头有 `if (S.busy) return`，
+        /* 🔴 先把 busy 放掉再调 signOne —— signOne 开头有 if (S.busy) return，
            不放掉的话这一下会被静默吞掉（界面上什么都不发生，最难查的那种）。 */
         S.busy = false;
         S.scanMsg = '';
-        return signOne(a, { validate: validate, enc2: cap.enc2 || null, skipPre: true });
+        return signOne(a, { validate: validate, enc2: cp.enc2 || null, skipPre: true });
       }).catch(function (e) {
         note(a, msgOf(e), 'err');
         S.busy = false;
         S.scanMsg = '';
+        /* 一个 token 只能交一次答案：点歪之后原来那张图就作废了（拿同一个
+           token 再交，服务端一律回 verification error[cc]，看着像「又点错了」）。
+           所以这里必须重拉一张，不能把红字留着让人对着同一张图再点。 */
+        S.cap = null;
+        S.wait = { aid: a.id, kind: 'captcha' };
         paint();
+        startCaptcha(a, whoOf(curAcct()) || S.who).catch(function (e2) {
+          note(a, msgOf(e2), 'err');
+          paint();
+        });
       });
       return;
     }
@@ -3126,7 +3296,7 @@
         p = pickImage().then(function (dataUrl) {
           if (!dataUrl) return '';
           return shrinkImage(dataUrl, 1280).then(function (b64) {
-            S.faceMsg = 'data:image/jpeg;base64,' + b64;
+            S.faceMsg = 'data:' + imgMime(b64) + ';base64,' + b64;
             paint();
             /* 上传要在**这个账号的罐子**里做：pan-yz 的 _token 是发给账号的，
                用主账号的 cookie 传上去，照片会挂在主账号名下。 */

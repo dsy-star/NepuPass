@@ -643,6 +643,45 @@ public class NativeBridge {
     }
 
     /** 现在有没有定位权限（"1"/"0"）。没给就别去要位置，先要权限。 */
+    /**
+     * 让网页选一张图（签到模块的「自己传一张人脸照片」/ 拍照签到）。
+     *
+     * 🔴 主 WebView 没实现 `onShowFileChooser`，`<input type=file>` 点了
+     *    毫无反应 —— 所以走这条原生通道。异步：结果通过
+     *    `window.__cxPickDone(id, json)` 回来，json 是 `{ok:1,b64:…}`
+     *    或 `{ok:0,msg:…}`。
+     */
+    @JavascriptInterface
+    public void cxPickImage(final int id) {
+        try {
+            final android.content.Context ctx = web.getContext();
+            if (!(ctx instanceof MainActivity)) {
+                web.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        web.evaluateJavascript("window.__cxPickDone && window.__cxPickDone("
+                                + id + ",'{\"ok\":0,\"msg\":\"这个窗口不能选图\"}')", null);
+                    }
+                });
+                return;
+            }
+            final MainActivity act = (MainActivity) ctx;
+            act.runOnUiThread(new Runnable() {
+                @Override
+                public void run() { act.pickImageFor(id); }
+            });
+        } catch (Throwable t) {
+            final String j = fail(String.valueOf(t));
+            web.post(new Runnable() {
+                @Override
+                public void run() {
+                    web.evaluateJavascript("window.__cxPickDone && window.__cxPickDone("
+                            + id + "," + JSONObject.quote(j) + ")", null);
+                }
+            });
+        }
+    }
+
     @JavascriptInterface
     public String cxHasLocPermission() {
         try {

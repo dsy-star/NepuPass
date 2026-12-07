@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
      * build_apk.py 校验 DongYouTong/ 版本标识与网页版本一致。
      *    改版本号时这里必须同步更新。
      */
-    public static final String UA_TAG = " DongYouTong/0.6.0-beta7";
+    public static final String UA_TAG = " DongYouTong/0.6.0-beta8";
 
     private WebView web;
     /** 后台登录（2026-11-30）。只在测试/关闭时需要整体收掉。 */
@@ -74,6 +74,22 @@ public class MainActivity extends Activity {
      *    「给了没有」让网页决定重试还是退到地图选点。
      */
     static final int REQ_LOCATION = 62;
+
+    /**
+     * 选一张图（0.6.0 v6，签到模块的人脸照片 / 拍照签到）。
+     *
+     * 🔴 主 WebView **没有**实现 `onShowFileChooser` —— 那是办事入口那个
+     *    WebActivity 才有的。也就是说网页里 `<input type=file>` 被点时
+     *    WebView 什么都不做：不报错、不回回调，用户看到的就是「点了没反应」。
+     *    签到模块要让人从相册选一张脸，所以这里自己起一个选图 Intent，
+     *    拿到图读成 base64 交回网页（网页那边再缩、再传）。
+     * 🔴 不走 `onShowFileChooser` 还有一个好处：`setAllowContentAccess(false)`
+     *    拦的是 WebView 自己读 content:// —— 我们在原生这边用 ContentResolver
+     *    读，不受那条限制，也就不必为了选张图把整个 WebView 的文件访问打开。
+     */
+    private static final int REQ_PICK = 63;
+    /** 这次选图是网页哪一次请求，回来时要按它回话。 */
+    private int pickId = -1;
 
     /** 碰一碰的读卡 / 写卡（0.52.0 v7）。切后台要收工，所以留一个引用。 */
     private WaterNfc nfc;
@@ -597,6 +613,91 @@ public class MainActivity extends Activity {
         // 他下一次贴支付宝那一下就会被我们吞掉，而且他不知道为什么没反应。
         if (nfc != null) nfc.pause();
         super.onPause();
+    }
+
+    /**
+     * 网页要选一张图（`Android.cxPickImage(id)`）。
+     *
+     * 只放行图片；不传 `EXTRA_ALLOW_MULTIPLE`（签到只要一张）。
+     */
+    void pickImageFor(int id) {
+        pickId = id;
+        Intent it = new Intent(Intent.ACTION_GET_CONTENT);
+        it.addCategory(Intent.CATEGORY_OPENABLE);
+        it.setType("image/*");
+        try {
+            startActivityForResult(Intent.createChooser(it, "选一张照片"), REQ_PICK);
+        } catch (Throwable t) {
+            // 没有相册/文件管理器：如实回失败，别让网页那边干等。
+            pickId = -1;
+            if (web != null) {
+                web.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        web.evaluateJavascript("window.__cxPickDone && window.__cxPickDone("
+                                + id + ",'{\"ok\":0,\"msg\":\"这台手机没有可用的相册\"}')", null);
+                    }
+                });
+            }
+        }
+    }
+
+    /** 选图回来了：读成 base64（不带 data: 前缀）交回网页。 */
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        if (req != REQ_PICK) { super.onActivityResult(req, res, data); return; }
+        final int id = pickId;
+        pickId = -1;
+        String json;
+        if (res != RESULT_OK || data == null || data.getData() == null) {
+            json = "{\"ok\":0,\"msg\":\"没选照片\"}";
+        } else {
+            json = readImageAsBase64(data.getData());
+        }
+        if (web != null) {
+            final String j = json;
+            web.post(new Runnable() {
+                @Override
+                public void run() {
+                    web.evaluateJavascript("window.__cxPickDone && window.__cxPickDone("
+                            + id + "," + org.json.JSONObject.quote(j) + ")", null);
+                }
+            });
+        }
+    }
+
+    /**
+     * content:// → base64。
+     *
+     * 🔴 上限 12MB：一张 4000×3000 的直出照片解码后约 30MB，几台低端机直接
+     *    OOM。超了就当「读不出来」，让用户换一张（筛选器里本来就只放图片）。
+     * 🔴 base64 会膨胀 4/3，12MB 原图 ≈ 16MB 字符串 —— 所以网页那边
+     *    `cxPickImage` 拿到之后**立刻**缩到 1280 再传，别把原图往上传。
+     */
+    private String readImageAsBase64(Uri uri) {
+        InputStream in = null;
+        try {
+            in = getContentResolver().openInputStream(uri);
+            if (in == null) return "{\"ok\":0,\"msg\":\"这张图读不出来\"}";
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[16384];
+            int n;
+            int total = 0;
+            while ((n = in.read(b)) > 0) {
+                total += n;
+                if (total > 12 * 1024 * 1024) {
+                    return "{\"ok\":0,\"msg\":\"这张图太大了，换一张\"}";
+                }
+                buf.write(b, 0, n);
+            }
+            String b64 = android.util.Base64.encodeToString(buf.toByteArray(),
+                    android.util.Base64.NO_WRAP);
+            return "{\"ok\":1,\"b64\":\"" + b64 + "\"}";
+        } catch (Throwable t) {
+            return "{\"ok\":0,\"msg\":\"这张图读不出来\"}";
+        } finally {
+            if (in != null) { try { in.close(); } catch (Throwable ignored) { } }
+        }
     }
 
     @Override

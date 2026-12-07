@@ -120,6 +120,13 @@
     }
   };
 
+  /**
+   * 选图的结果也走同一套 `waiting[id]` 队列 —— Java 那边回调
+   * `window.__cxPickDone(id, json)`。直接复用 `__nativeDone` 即可：
+   * 它做的就是「解析 JSON 交给 waiting[id]」，和网络请求回来后一样。
+   */
+  window.__cxPickDone = window.__nativeDone;
+
   /** 发一个请求。method: 'GET'|'POST'；path 以 / 开头；body 是已编码的表单串。
    *
    *  🔴 必须走异步：Android.req 是阻塞的，直接在 JS 线程上同步调用会把
@@ -3565,6 +3572,40 @@
    * 🔴 12 秒是原生那边的等待上限；这里不再叠一层超时 —— 叠了只会看起来
    *    像「JS 先放弃、原生还在听」，重试时两条请求同时挂着。
    */
+  /**
+   * 让原生选一张图，拿回**纯 base64**（不带 `data:` 前缀）。
+   *
+   * 🔴 主 WebView 没实现 onShowFileChooser，网页里 `<input type=file>`
+   *    点了没反应（不报错、不回回调）—— 所以走 Android.cxPickImage。
+   * 🔴 原生那边只做「读取并 base64」，缩图交给调用方（cxsign 的 shrinkImage）
+   *    用 canvas 做：Java 侧解大图容易 OOM，WebView 里缩反而安全。
+   */
+  function cxPickImage() {
+    return new Promise(function (resolve, reject) {
+      if (typeof Android === 'undefined' || typeof Android.cxPickImage !== 'function') {
+        reject(cxErr('这个版本还不会选图', 'pick'));
+        return;
+      }
+      var id = ++seq;
+      waiting[id] = {
+        resolve: function (box) {
+          if (!box || !box.ok) {
+            reject(cxErr((box && box.msg) || '没选到图片', 'pick'));
+            return;
+          }
+          resolve(String(box.b64 || ''));
+        },
+        reject: reject
+      };
+      try {
+        Android.cxPickImage(id);
+      } catch (e) {
+        delete waiting[id];
+        reject(cxErr(String(e && e.message || e), 'pick'));
+      }
+    });
+  }
+
   function cxLocate() {
     return new Promise(function (resolve, reject) {
       if (!window.Android || typeof Android.cxLocate !== 'function') {
@@ -8840,7 +8881,8 @@
   NativeApi._sign = {
     http: cxHttp,
     /* 签到专用通道（cookie 独立罐子）。cxsign.js 里所有请求都走它。 */
-    signHttp: cxSignHttp, locate: cxLocate,
+    signHttp: cxSignHttp,
+    pickImage: cxPickImage, locate: cxLocate,
     courses: cxCourses,
     relink: cxAutoRelink,
     sleep: cxWait,
