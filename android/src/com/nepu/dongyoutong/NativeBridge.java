@@ -338,6 +338,20 @@ public class NativeBridge {
         return hasCt;
     }
 
+    private static byte[] readBytes(InputStream in, int max) throws Exception {
+        if (in == null) return new byte[0];
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            bos.write(buf, 0, n);
+            // 人脸照片 45KB 上下；限个上限，别让一个坏响应把内存吃光
+            if (bos.size() > max) break;
+        }
+        in.close();
+        return bos.toByteArray();
+    }
+
     private static String readAll(InputStream in) throws Exception {
         if (in == null) return "";
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -789,6 +803,77 @@ public class NativeBridge {
             /* 上传也在签到罐子里发（见上面 enterSign），收尾必须还回去。 */
             CxJar.exitSign();
             if (c != null) c.disconnect();
+        }
+    }
+
+    /**
+     * 取一张**不在学习通域名下**的图，回 base64。
+     *
+     * 为什么必须由原生发：人脸照片在 `https://p.cldisk.com/star4/<oid>/origin.jpg`，
+     * 这个地址**不带 Referer 就是 403**（2026-12-07 实测：什么头都不带 → 403
+     * text/html；带任意 Referer 或 UA → 200 image/jpg 45844 字节）。WebView 里
+     * `<img>` 的 Referer 只能是本页的 `http://app.local`，发过去照样被拒 ——
+     * 所以账号页那张预览一直是破图标。
+     *
+     * 🔴 这条**一个 cookie 都不发**（刻意不进 CxJar 的签到罐子）：图片服务器不认
+     *    身份、只认 Referer，把凭据带上去纯属多开一道口子。地址也单独把关 ——
+     *    只认 cldisk 的 `/star4/<id>/origin.jpg` 这一种形状，
+     *    请求闸 allowedRequestUrl 那个凭据名单一个字没动。
+     */
+    @JavascriptInterface
+    public String cxSignGet(String url, String referer) {
+        if (url == null || url.isEmpty()) return "{\"ok\":0,\"msg\":\"没有地址\"}";
+        if (!isFacePhotoUrl(url)) return "{\"ok\":0,\"msg\":\"这个地址不在图片白名单里\"}";
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setRequestMethod("GET");
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent", UA);
+            c.setRequestProperty("Accept", "image/*,*/*;q=0.8");
+            if (referer != null && !referer.isEmpty()) {
+                c.setRequestProperty("Referer", referer);
+            }
+            int code = c.getResponseCode();
+            String mime = c.getContentType();
+            byte[] data = readBytes(code >= 400 ? c.getErrorStream() : c.getInputStream(),
+                    4 * 1024 * 1024);
+            JSONObject o = new JSONObject();
+            if (code >= 400 || data.length == 0) {
+                o.put("ok", 0);
+                o.put("status", code);
+                o.put("msg", "HTTP " + code + (data.length == 0 ? "（空响应）" : ""));
+                return o.toString();
+            }
+            o.put("ok", 1);
+            o.put("status", code);
+            o.put("mime", mime == null ? "" : mime);
+            o.put("len", data.length);
+            o.put("b64", Base64.encodeToString(data, Base64.NO_WRAP));
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"ok\":0,\"msg\":" + JSONObject.quote(String.valueOf(t.getMessage())) + "}";
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** 只认 cldisk 的 star4 原图；不是这一种形状的直接否掉（见 cxSignGet 的注释）。 */
+    private static boolean isFacePhotoUrl(String value) {
+        try {
+            URL u = new URL(value);
+            String host = u.getHost() == null ? ""
+                    : u.getHost().toLowerCase(java.util.Locale.ROOT);
+            String path = u.getPath();
+            return "https".equalsIgnoreCase(u.getProtocol())
+                    && (host.equals("cldisk.com") || host.endsWith(".cldisk.com"))
+                    && path != null
+                    && path.startsWith("/star4/")
+                    && path.endsWith("/origin.jpg");
+        } catch (Exception ignored) {
+            return false;
         }
     }
 

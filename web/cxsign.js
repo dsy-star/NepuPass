@@ -203,6 +203,8 @@
     inputs: {},             // 'aid:field' → 用户填的值
     notes: [],              // [{at, title, msg, kind}] 最近的结果，最多 8 条
     deviceHit: '',          // 撞过「同一设备」的那个 aid（给「换设备码」按钮用）
+    faceThumbBusy: {},      // aid → Promise：正在取那张人脸预览
+    faceThumbTried: {},     // aid → 1：已经自动试过一次（失败就不再自己重试）
 
     /* 签完之后老师有没有顺手发一条签退（参考实现的 SignOutRedirectTips）。
        有就画一张卡：{aid, id, course, courseId, classId, fid, title, at}。
@@ -1013,6 +1015,10 @@
     a.clientId = String(a.clientId || '');
     a.deviceCode = trim(a.deviceCode);
     a.faceObjectId = trim(a.faceObjectId);
+    /* 人脸照片的预览（240 宽 jpeg 的 data URL，6~10KB）。只认 data:image 开头 ——
+       旧版本可能往里写过别的东西，别让它进 <img>。 */
+    a.faceThumb = String(a.faceThumb || '');
+    if (a.faceThumb && a.faceThumb.indexOf('data:image/') !== 0) a.faceThumb = '';
     if (!a.faceImages || !a.faceImages.length) {
       a.faceImages = a.faceObjectId ? [{ objectId: a.faceObjectId, at: Number(a.at) || 0 }] : [];
     }
@@ -1480,6 +1486,65 @@
   function faceImageUrl(objectId) {
     if (!objectId) return '';
     return K.FACE_IMG.replace('%s', String(objectId));
+  }
+
+  /**
+   * 人脸照片的**预览**。
+   *
+   * 🔴 这里踩过一个坑（2026-12-07 用户报「上传的图片无法预览」）：直接把
+   *    `p.cldisk.com/star4/<oid>/origin.jpg` 塞进 <img> 永远是破图 ——
+   *    那个地址**不带 Referer 就回 403**（实测：空头 403 text/html；
+   *    带任意 Referer / UA 都 200 image/jpg 45KB）。WebView 里 <img> 只能发出
+   *    本页的 Referer（`app.local`），服务端不认；而且 CSP 的 script-src 没有
+   *    'unsafe-inline'，连 `onerror="this.hidden=true"` 都被拦下来，
+   *    破图标就那么挂在页面上。
+   *
+   * 现在的做法：走原生 `Android.cxSignGet`（带 Referer、不带任何 cookie）
+   * 把字节取回来，缩到 240 宽存进账号记录（`a.faceThumb`）—— 之后离线也能看，
+   * 不用每次进页面都联网。
+   */
+  function faceThumbOf(a) {
+    return (a && a.faceThumb) ? String(a.faceThumb) : '';
+  }
+
+  function loadFaceThumb(a) {
+    if (!a || !a.faceObjectId) return Promise.resolve('');
+    if (a.faceThumb) return Promise.resolve(a.faceThumb);
+    if (S.faceThumbBusy[a.id]) return S.faceThumbBusy[a.id];
+    if (typeof Android === 'undefined' || !Android || typeof Android.cxSignGet !== 'function') {
+      return Promise.reject(mk('这个版本还取不了预览（新包里才有）', 'native'));
+    }
+    var p = new Promise(function (resolve) {
+      var raw = '';
+      try { raw = Android.cxSignGet(faceImageUrl(a.faceObjectId), K.REF) || ''; }
+      catch (e) { raw = ''; }
+      var box = {};
+      try { box = JSON.parse(raw) || {}; } catch (e2) { box = {}; }
+      if (!box || !box.ok || !box.b64) {
+        throw mk(box && box.msg ? ('预览取不到：' + box.msg) : '预览取不到（原生没回东西）',
+                 'native');
+      }
+      var mime = /^image\//i.test(String(box.mime || '')) ? String(box.mime) : 'image/jpeg';
+      resolve('data:' + mime + ';base64,' + box.b64);
+    }).then(function (dataUrl) {
+      return shrinkImage(dataUrl, 240);
+    }).then(function (b64) {
+      return 'data:image/jpeg;base64,' + b64;
+    }).then(function (url) {
+      delete S.faceThumbBusy[a.id];
+      a.faceThumb = url;
+      accountsSave();
+      if (S.page === 'acct') renderAcct();
+      return url;
+    }, function (e) {
+      delete S.faceThumbBusy[a.id];
+      S.faceThumbTried[a.id] = 1;
+      if (S.page === 'acct') renderAcct();
+      throw e;
+    });
+    S.faceThumbBusy[a.id] = p;
+    if (S.page === 'acct') renderAcct();
+    return p;
   }
 
   /** 学习通里已经录过的那张本人照的 objectId。 */
@@ -2465,6 +2530,9 @@
     /* 照片选择 */
     '.cxm-photo{display:flex;gap:10px;align-items:center;margin:10px 0}',
     '.cxm-photo img{width:60px;height:60px;border-radius:10px;object-fit:cover;background:var(--fill)}',
+    '.cxm-phono{width:60px;height:60px;border-radius:10px;background:var(--fill);' +
+    'display:flex;align-items:center;justify-content:center;text-align:center;' +
+    'font-size:11px;line-height:1.25;color:var(--cxm-faint);padding:4px;box-sizing:border-box}',
 
     /* ---- 独立账号管理页（整页，不是面板里的一块） ---- */
     '.cxm-pg{--cxm-sub:#455068;--cxm-faint:#3f4c62;',
@@ -3760,14 +3828,32 @@
            (a.faceObjectId ? '已设（' + esc(a.faceObjectId) + '）' : '没设 —— 人脸签到要用') +
            '</span></div>');
     if (a.faceObjectId) {
-      h.push('<div class="cxm-photo"><img src="' + esc(faceImageUrl(a.faceObjectId)) +
-             '" alt="" onerror="this.hidden=true"></div>');
+      var th = faceThumbOf(a);
+      if (th) {
+        h.push('<div class="cxm-photo"><img src="' + esc(th) + '" alt="人脸照片预览"></div>');
+      } else if (S.faceThumbBusy[a.id]) {
+        h.push('<div class="cxm-photo"><div class="cxm-phono">正在取<br>预览…</div></div>');
+      } else {
+        h.push('<div class="cxm-photo"><div class="cxm-phono">' +
+               (S.faceThumbTried[a.id] ? '预览取不到' : '还没有预览') + '</div></div>');
+        /* 自动试一次就够 —— 每次进页面都重试会让「取不到」变成一直重试。 */
+        if (!S.faceThumbTried[a.id]) {
+          S.faceThumbTried[a.id] = 1;
+          setTimeout(function () {
+            loadFaceThumb(a).catch(function () { /* 提示已经画在框里了 */ });
+          }, 0);
+        }
+      }
     }
     h.push('<div class="cxm-btns">');
     h.push('<button class="cxm-btn ghost" data-cx="afaceget" data-id="' + esc(a.id) +
            '">用学习通里那张</button>');
     h.push('<button class="cxm-btn ghost" data-cx="afaceup" data-id="' + esc(a.id) +
            '">自己传一张</button>');
+    if (a.faceObjectId) {
+      h.push('<button class="cxm-btn ghost" data-cx="afaceimg" data-id="' + esc(a.id) +
+             '">刷新预览</button>');
+    }
     h.push('</div>');
 
     h.push('<div class="cxm-sep"></div>');
@@ -3997,10 +4083,14 @@
       S.loginBusy = true; S.pgMsg = '正在从学习通取那张照片…'; renderAcct();
       withAcct(a, function () { return fetchProfileFace(); }).then(function (oid) {
         a.faceObjectId = oid;
+        /* 换了照片，旧预览就不能再用（那是上一张的脸） */
+        a.faceThumb = '';
+        delete S.faceThumbTried[a.id];
         accountsSave();
         S.loginBusy = false;
         S.pgMsg = '取到了（' + oid + '）';
         renderAcct();
+        loadFaceThumb(a).catch(function () {});
       }).catch(function (e) {
         S.loginBusy = false;
         S.pgMsg = msgOf(e);
@@ -4019,12 +4109,31 @@
       }).then(function (oid) {
         if (!oid) { S.loginBusy = false; S.pgMsg = ''; renderAcct(); return; }
         a.faceObjectId = oid;
+        a.faceThumb = '';
+        delete S.faceThumbTried[a.id];
         accountsSave();
         S.loginBusy = false;
         S.pgMsg = '换好了（' + oid + '）';
         renderAcct();
+        loadFaceThumb(a).catch(function () {});
       }).catch(function (e) {
         S.loginBusy = false;
+        S.pgMsg = msgOf(e);
+        renderAcct();
+      });
+      return;
+    }
+
+    if (act === 'afaceimg' && a) {
+      if (!a.faceObjectId) return;
+      a.faceThumb = '';
+      delete S.faceThumbTried[a.id];
+      S.pgMsg = '正在取预览…';
+      renderAcct();
+      loadFaceThumb(a).then(function () {
+        S.pgMsg = '';
+        renderAcct();
+      }, function (e) {
         S.pgMsg = msgOf(e);
         renderAcct();
       });
@@ -4212,10 +4321,13 @@
   }
 
   function mapClose() {
+    /* 🔴 was 这个前提不能少：没有它，close() 里那次「顺带收地图」会把刚藏好的
+       面具又点亮，面板就永远关不掉（✕ 和点空白都像没反应）。 */
+    var was = MAP.open;
     MAP.open = false;
     MAP.drag = null;
     if (D && D.map) D.map.hidden = true;
-    if (D && D.mask && S.page === 'sign') D.mask.hidden = false;
+    if (was && D && D.mask && S.page === 'sign') D.mask.hidden = false;
   }
 
   function mapUseHere() {
@@ -4556,8 +4668,10 @@
     S.wait = null;
     S.cap = null;
     S.faceMsg = '';
-    if (D) { D.mask.hidden = true; D.pg.hidden = true; }
+    /* 🔴 先收地图、再藏面具。mapClose 在「回到面板」时会把面具点亮，
+       顺序反过来的话刚藏好又亮一次 —— 表现就是「弹窗召出来关不掉」。 */
     mapClose();
+    if (D) { D.mask.hidden = true; D.pg.hidden = true; }
     S.page = 'sign';
     S.open = false;
   }
