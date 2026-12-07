@@ -685,7 +685,17 @@
          现在照参考把整门课都列出来，只把「还能不能点」交给下面的 `live`。 */
       var startAt = Number(a.startTime) || 0;
       var endAt = Number(a.endTime) || 0;
-      var live = !!((startAt && startAt + ACT_AVAIL_MS > nowMs) || (endAt && endAt > nowMs));
+      /* 「现在还能不能点」，三档：
+         · status == 1（进行中）← 最可信，服务端自己说的。**没有结束时间的
+           那种（老师手动结束）也算能签** —— 真账号里「普通不拍照」就是
+           status=1、endTime 为空，一直挂着等老师点结束。
+         · status == 2（已结束）/ 3 → 不能签。
+         · status 缺失或别的值 → 退回时间窗判断（宁可给个按钮，让人自己试）。 */
+      var st = trim(a.status);
+      var live;
+      if (st === '1') live = !endAt || endAt > nowMs;
+      else if (st === '2' || st === '3') live = false;
+      else live = !!((startAt && startAt + ACT_AVAIL_MS > nowMs) || (endAt && endAt > nowMs));
       var aid = trim(a.id);
       if (!aid) continue;
       var s = SIGNS[trim(a.otherId)] || { k: 'other', n: '活动', tip: '这个形式暂不支持。' };
@@ -2727,6 +2737,10 @@
     var t = unent(trim(c.title)) || unent(trim(c.alias)) || '（没名字）';
     var a2 = unent(trim(c.alias));
     var sub = a2 && a2 !== t ? a2 : '';
+    var n = (c.classes && c.classes.length) || 1;
+    /* 同一门课有多个教学班时，后面标「(x2)」—— 和参考项目一个口径。
+       不标的话，两门同名的课合成一行，人看不出来「另一个班也在里面」。 */
+    if (n > 1) t = t + ' (x' + n + ')';
     return '<div class="cxm-act" data-cx="course" data-i="' + idx + '">' +
            '<div class="cxm-act-h">' +
            '<div class="cxm-act-t">' +
@@ -3121,9 +3135,9 @@
         return verifyJar(S.who).then(function () {
           return N.courses(N.signHttp);
         }).then(function (list) {
-          S.courses = (list || []).filter(function (c) {
+          S.courses = groupCourses((list || []).filter(function (c) {
             return c && c.courseId && c.classId;
-          }).slice(0, MAX_COURSE);
+          })).slice(0, MAX_COURSE);
           if (!S.courses.length) {
             throw mk('这个账号名下没读到课 —— 登录态可能过期了，去「账号」里看它一眼', 'auth');
           }
@@ -3171,18 +3185,87 @@
     });
 
     function runActs(a) {
-      return withAcct(a, function () {
-        return activeList(course, S.who);
-      }).then(function (rows) {
-        var list = (rows || []).slice();
+      var classes = (course.classes && course.classes.length)
+        ? course.classes : [{ classId: course.classId, cpi: course.cpi }];
+      /* 串行问、按活动 id 合并：一场签到只会挂在某一个班级下，但「签退」
+         那种会成对出现，去重是必要的（参考实现也是 distinctBy { id }）。 */
+      var merged = [], seen = {};
+      var chain = Promise.resolve();
+      classes.forEach(function (cls, idx) {
+        chain = chain.then(function () {
+          if (classes.length > 1) {
+            S.actMsg = '正在问第 ' + (idx + 1) + '/' + classes.length + ' 个班…';
+            paint();
+          }
+          return activeList({
+            courseId: course.courseId, classId: cls.classId,
+            cpi: cls.cpi, schoolId: course.schoolId,
+            title: course.title, alias: course.alias
+          }, S.who).then(function (rows) {
+            (rows || []).forEach(function (a2) {
+              if (seen[a2.id]) return;
+              seen[a2.id] = 1;
+              merged.push(a2);
+            });
+          }, function (e) {
+            /* 某一个班问不到不该毁掉整门课：记住原因，继续问下一个 */
+            if (!S.actFail) S.actFail = String((e && e.message) || e);
+            if (isAuthError(e)) throw e;
+          });
+        });
+      });
+      return withAcct(a, function () { return chain; }).then(function () {
+        var list = merged;
         list.sort(function (x, y) { return y.startAt - x.startAt; });
         S.acts = list.slice(0, MAX_ACT);
         S.actsAt = nowSec();
         S.busy = false;
-        S.actMsg = '';
+        S.actMsg = S.actFail
+          ? ('有 ' + (classes.length - 1) + ' 个班没问出来（' + S.actFail + '）—— 这场可能就在那儿')
+          : '';
+        S.actFail = '';
         paint();
       });
     }
+  }
+
+  /**
+   * 把同名/同 courseId 的多个班级合成一门课。
+   *
+   * 为什么必须合：真账号里「没招了」在课程列表里出现两次（两个 classId，
+   * 同一个 courseId）。老师这次把签到开在**其中一份**上 —— 只点另一份就
+   * 「查不到签到」。参考项目的课程详情页也是这个口径，标题后面写「(x2)」，
+   * 说明「已将所有班级的签到活动合并显示」。
+   *
+   * 合并键用 courseId 优先、退化用标题：courseId 相同就是同一门课的不同
+   * 教学班；只有 courseId 缺失时才拿标题兜底（宁可多合，也别让人漏签）。
+   */
+  function groupCourses(list) {
+    var byKey = {}, out = [];
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      var key = trim(c.courseId) || ('t:' + trim(c.title));
+      var g = byKey[key];
+      if (!g) {
+        g = byKey[key] = {
+          courseId: c.courseId, title: c.title, alias: c.alias,
+          schoolId: c.schoolId, cpi: c.cpi, classId: c.classId,
+          classes: []
+        };
+        out.push(g);
+      }
+      /* 同一个 classId 只记一次 */
+      var dup = false;
+      for (var k = 0; k < g.classes.length; k++) {
+        if (String(g.classes[k].classId) === String(c.classId)) { dup = true; break; }
+      }
+      if (!dup) g.classes.push({ classId: c.classId, cpi: c.cpi });
+      /* fid 优先取真的那个：这门课的 belongSchoolId 在部分课上是 "0"
+         （真账号里「没招了」就是 "0"），有真值就该用真值。 */
+      var curFid = trim(g.schoolId), newFid = trim(c.schoolId);
+      if ((!curFid || curFid === '0') && newFid && newFid !== '0') g.schoolId = c.schoolId;
+    }
+    return out;
   }
 
   /** 这条错误是不是「登录态过期」那一类。 */
@@ -3939,6 +4022,7 @@
       jarUid: jarUid,
       unent: unent,
       stateText: stateText,
+      groupCourses: groupCourses,
       /* 这两个是「主账号被别人顶掉」那套对账逻辑的核心，纯函数式地依赖
          Android 的那三个接口，所以对拍脚本里能直接喂假罐子验它。 */
       seedMain: seedMain,
