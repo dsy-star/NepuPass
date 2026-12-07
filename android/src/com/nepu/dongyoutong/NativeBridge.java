@@ -13,6 +13,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.CalendarContract;
 import android.provider.Settings;
+import android.util.Base64;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
@@ -477,6 +478,178 @@ public class NativeBridge {
     @JavascriptInterface
     public boolean cxHasLogin() {
         return CxNet.hasLogin();
+    }
+
+    /* ---------------------------------------------------------------- 签到（cxsign.js）
+     *
+     * 这里只加两个「网页做不了」的东西，逻辑全在 web/cxsign.js：
+     *   · cxSignDeviceInfo —— 学习通换「我是谁」要一段 RSA 加密的设备指纹
+     *     （1024 位、手动 117 字节分段，WebView 的 WebCrypto 拼不出来）
+     *   · cxSignDeviceCode —— 签到请求带的那枚「这台手机」的标识，一次生成、长期复用
+     *
+     * 🔴 这里连请求都不发：密文和设备码交回 JS，由 native.js 的 cxHttp 发出去，
+     *    这样频率限制、风控退避、cookie 罐子和「学习」页共用同一套。
+     *    在这个类里另开一条 HttpClient，就会出现两套节奏同时打同一个域。
+     */
+
+    /** 加密好的设备指纹（Base64）。空串 = 这台机器生成不出来（见 CxSign 的注释）。 */
+    @JavascriptInterface
+    public String cxSignDeviceInfo() {
+        try {
+            return CxSign.encryptDeviceInfo(web.getContext());
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 签到用的设备码。第一次调用时生成并加密存本机，之后一直是同一串。 */
+    @JavascriptInterface
+    public String cxSignDeviceCode() {
+        try {
+            return CxSign.deviceCode(web.getContext());
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
+     * 换一个设备码。
+     *
+     * 只在服务端回「同一设备不允许重复签到」时调用 —— 那一句的真实含义多半是
+     * 「这台机器的码已经在这个活动里签过了」（同宿舍互相帮签、或者上一次其实
+     * 成功了只是响应没回来）。平时别调：换码等于换手机，学习通会重新认识你一次。
+     */
+    @JavascriptInterface
+    public String cxSignResetDeviceCode() {
+        try {
+            return CxSign.resetDeviceCode(web.getContext());
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /* ---------------------------------------------- 签到：人脸 / 多账号 / 上传
+     *
+     * 同样是「网页做不了」才放这里：RSA 解 clientId、md5 算 signToken、
+     * multipart 传图（doReq 只会发字符串 body）、以及账号表的加密存取。
+     * 请求仍然一个都不发（除了 cxSignUpload —— 那个必须整段 multipart 由原生发）。
+     */
+
+    /**
+     * 拼人脸签到的 faceResult（含 signToken）。
+     *
+     * @param objectId 学习通上传过的照片 id（签到模块记在账号上）
+     * @param clientId 登录时 SSO 给的 clientId（解不开就少两个字段，不是错误）
+     */
+    @JavascriptInterface
+    public String cxSignFaceResult(String objectId, String clientId) {
+        try {
+            return CxSign.faceResult(objectId, clientId);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 生成一个新的设备码（账号管理里「换设备码」用，不覆盖本机默认值）。 */
+    @JavascriptInterface
+    public String cxSignNewDeviceCode() {
+        try {
+            return CxSign.newDeviceCode();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** md5 十六进制（滑块的三段 captchaKey / token / iv 要它；WebView 里没现成的）。 */
+    @JavascriptInterface
+    public String cxSignMd5(String text) {
+        try {
+            return CxSign.md5Hex(text);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 图片上传的 token（`pan-yz.chaoxing.com/api/token/uservalid` 那次 GET 走 JS）。 */
+    @JavascriptInterface
+    public String cxSignUpload(String token, String base64Jpeg, String puid) {
+        String url = "https://pan-yz.chaoxing.com/upload?_from=mobilelearn&_token="
+                + (token == null ? "" : token);
+        if (!allowedRequestUrl(url)) return NOT_CONFIGURED;
+        HttpURLConnection c = null;
+        try {
+            byte[] jpeg = Base64.decode(base64Jpeg == null ? "" : base64Jpeg, Base64.DEFAULT);
+            if (jpeg.length == 0) return "{\"status\":0,\"body\":\"图片是空的\"}";
+            String boundary = "----dy" + System.currentTimeMillis();
+            String filename = java.util.UUID.randomUUID().toString() + ".jpg";
+
+            ByteArrayOutputStream buf = new ByteArrayOutputStream(jpeg.length + 512);
+            String head = "--" + boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"puid\"\r\n\r\n"
+                    + (puid == null ? "" : puid) + "\r\n"
+                    + "--" + boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"file\"; filename=\""
+                    + filename + "\"\r\n"
+                    + "Content-Type: image/jpeg\r\n\r\n";
+            buf.write(head.getBytes(StandardCharsets.UTF_8));
+            buf.write(jpeg);
+            buf.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            byte[] body = buf.toByteArray();
+
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(60000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent", UA);
+            c.setRequestProperty("Accept", "*/*");
+            c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            c.setDoOutput(true);
+            c.setFixedLengthStreamingMode(body.length);
+            OutputStream os = c.getOutputStream();
+            os.write(body);
+            os.close();
+
+            int code = c.getResponseCode();
+            String text = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+            JSONObject o = new JSONObject();
+            o.put("status", code);
+            o.put("body", text);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"status\":0,\"body\":" + JSONObject.quote(String.valueOf(t.getMessage())) + "}";
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** 账号表原文（JSON 数组；没有或解不开是空串）。 */
+    @JavascriptInterface
+    public String cxSignAccountsLoad() {
+        try {
+            return CredStore.loadCxSignAccounts();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 存账号表。'' = 成功，其余是 savePlain 的返回值（'soft' / 'fail: 原因'）。 */
+    @JavascriptInterface
+    public String cxSignAccountsSave(String json) {
+        try {
+            return CredStore.saveCxSignAccounts(json);
+        } catch (Throwable t) {
+            return "fail: " + t.getMessage();
+        }
+    }
+
+    @JavascriptInterface
+    public String cxSignAccountsClear() {
+        try {
+            return CredStore.clearCxSignAccounts();
+        } catch (Throwable t) {
+            return "fail: " + t.getMessage();
+        }
     }
 
     /** 加密存 cookie。空串 = 存好了，"soft" = 走备用方式，其余是失败原因。 */

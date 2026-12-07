@@ -8748,5 +8748,33 @@
     },
   };
 
+  /* ------------------------------------------------------- 签到模块的私有出口
+   *
+   * `web/cxsign.js` 是一个**隔离**的模块：签到协议、界面、暗门全在它自己那个
+   * 文件里，这一份 native.js 不为它改任何一行已有逻辑。但有三件事它必须复用
+   * 这里的东西，否则会绕开这个文件里攒了大半年的风控经验：
+   *
+   *   · cxHttp      —— 请求要排进 CX_REQ_GAP 那条全局队列。模块自己另开一条
+   *                    通道，就会出现「学习页在扫 30 门课、签到页同时在签」
+   *                    一起打 mobilelearn，而那正是 202 最常见的成因。
+   *   · cxCourses   —— 课程列表的解析（courseId / classId / schoolId）只该有
+   *                    一份；抄一份出去，学习通改字段时两边会不同步。
+   *   · cxAutoRelink —— preSign 回 403（登录态过期）时用它重登一次。凭据怎么
+   *                    存的、多久试一次、撞过验证码以后停多久，全在那边；
+   *                    模块自己再写一遍登录就是绕过这些保护。
+   *
+   * 🔴 下划线开头 = 内部接口：app.js 不用、`_test` 里也不测。改它的签名要
+   *    同步改 cxsign.js。
+   */
+  NativeApi._sign = {
+    http: cxHttp,
+    courses: cxCourses,
+    relink: cxAutoRelink,
+    sleep: cxWait,
+    err: cxErr,
+    form: form,
+    hasLogin: cxHasLogin
+  };
+
   window.NativeApi = NativeApi;
 })();

@@ -75,6 +75,18 @@ public final class CredStore {
      */
     private static final String FIELD_CX_PWD = "cx.pwd";
     /**
+     * 签到用的**设备码**（`deviceCode`，见 {@link CxSign}）。
+     *
+     * 为什么它必须落在本机而不能每次现算：学习通把 deviceCode 当「哪台手机」认。
+     * 每场签到换一个，服务端看到的就是「不同设备在轮流替同一个人签」——
+     * 现象是第二场开始回「同一设备不允许重复签到」，而且这个错**不会**说清原因。
+     * 所以：第一次随机生成 → 加密存这里（和 cookie 同一套 Keystore）→ 之后一直用。
+     *
+     * 🔴 它不是凭据，但也不该明文躺在 SharedPreferences 里：它是「这台机器」
+     *    的指纹，和 cookie 一起泄漏的后果是别人能拿它把签到刷到你这台机器的名下。
+     */
+    private static final String FIELD_CX_SIGN_DEVICE = "cx.sign.device";
+    /**
      * 慧生活798（宿舍接水）：整段 JSON（token + 手机号 + 设备列表）。
      *
      * 🔴 和 cookie 一样走 {@link #savePlain} —— 只有一份加解密实现。
@@ -143,6 +155,49 @@ public final class CredStore {
 
     public static void clearCxPwd() {
         clearField(FIELD_CX_PWD);
+    }
+
+    /** 签到设备码。空串表示没存过（调用方会去生成一个）。 */
+    public static String loadCxSignDevice() {
+        return loadPlain(FIELD_CX_SIGN_DEVICE);
+    }
+
+    /** 存设备码。返回值和 savePlain 同构（'' 成功 / 'soft' / 'fail: 原因'）。 */
+    public static String saveCxSignDevice(String code) {
+        return savePlain(FIELD_CX_SIGN_DEVICE, code == null ? "" : code);
+    }
+
+    /**
+     * 签到模块的**多账号表**：整段 JSON 数组。
+     *
+     * <pre>
+     * [{"id":"…","phone":"…","pwd":"…","puid":"…","name":"…","fid":"…",
+     *   "school":"…","uname":"…","clientId":"…","deviceCode":"…",
+     *   "faceObjectId":"…","faceImages":[{"objectId":"…","at":…}],
+     *   "cookies":"[…]","at":…}]
+     * </pre>
+     *
+     * 🔴 里面同时有**密码明文**和**整份 cookie**（等价于已登录的票据），
+     *    所以和其它凭据一样走 savePlain（k1/s1 前缀、Keystore 优先）。
+     *    绝不写 localStorage：`cx.sign.who` 那种只放昵称和 puid 的可以，
+     *    这个不行。
+     */
+    private static final String FIELD_CX_SIGN_ACCOUNTS = "cx.sign.accounts";
+
+    /** 账号表原文（解不开返回空串）。 */
+    public static String loadCxSignAccounts() {
+        return loadPlain(FIELD_CX_SIGN_ACCOUNTS);
+    }
+
+    /** 存账号表。返回值和 savePlain 同构（'' 成功 / 'soft' / 'fail: 原因'）。 */
+    public static String saveCxSignAccounts(String json) {
+        if (json == null || json.isEmpty()) return clearCxSignAccounts();
+        return savePlain(FIELD_CX_SIGN_ACCOUNTS, json);
+    }
+
+    /** 清掉账号表（「全部删除」用）。返回值同 savePlain。 */
+    public static String clearCxSignAccounts() {
+        return savePlain(FIELD_CX_SIGN_ACCOUNTS, "");
     }
 
     // ---- 慧生活798（宿舍接水）----
