@@ -9,7 +9,7 @@
  *
  * 怎么进来
  * ---------------------------------------------------------------------
- * 功能页左上角那个「功能」标题，**一秒内连点五次**才开。
+ * 功能页左上角那个「功能」标题，**按住三秒**才开。
  * 和「检查更新」那颗标题的暗门（app.js 的 updTitleTaps，2026-11-30）同一套
  * 手势：不放到菜单里，是因为这不是给所有人用的功能 —— 它替用户**提交**了
  * 一个动作，和「教务只读、不代提交」的既有承诺是两个口径，见下面那段。
@@ -26,7 +26,7 @@
  * ---------------------------------------------------------------------
  * native.js 顶上写着「学习通只读。不签到、不刷课、不代写。」—— 这个模块
  * 就是那条规矩的例外，而且是有意的例外：
- *   · 它**默认不出现**（五连点才开），不影响任何人原来的用法；
+ *   · 它**默认不出现**（长按三秒才开），不影响任何人原来的用法；
  *   · 它**不自动**（不挂后台、不定时、不扫到就签），每一次都是人按的；
  *   · 它不刷课、不代写作业、不替人答题；
  *   · 换账号这件事**只在本页面内生效**，退出就把罐子还给主账号。
@@ -116,10 +116,13 @@
   var CAPTCHA_ID = 'Qt9FIw9o4pwRjOyqM6yizZBh682qN2TU';
   var CAPTCHA_VER = '1.1.20';
 
-  /* 暗门：一秒内五次。和 app.js 的 UPD_KNOCK_TAPS / UPD_KNOCK_WINDOW_MS 同值，
-     手感要一致 —— 两个暗门的手势不一样会让人以为没点中。 */
-  var TAP_NEED = 5;
-  var TAP_WINDOW = 1000;
+  /* 暗门：在「功能」页标题上长按 3 秒。
+     原来是一秒内连点五次 —— 那个手势在手机上不牢：手指稍慢就断，且五次
+     点击会顺带把标题选中（虽然已经禁了 user-select，但某些键盘/输入法壳
+     仍会弹字词选择）。长按既不用比速度，也不会误触：只有一直按住才计时。 */
+  var HOLD_MS = 3000;
+  /* 手指挪动超过这个距离就当成「在滑页面」，不算长按（单位 CSS px）。 */
+  var HOLD_SLOP = 12;
 
   var LS_WHO = 'cx.sign.who';
   /* 身份（puid/name/fid）七天有效。它不会变（除非换号），过期只是为了让
@@ -147,7 +150,7 @@
 
   /* 五种签到的说明。`otherId` 是学习通自己对签到形式的编号。 */
   var SIGNS = {
-    '0': { k: 'photo', n: '拍照', tip: '要一张现场照片。选一张相册里的，或者直接用账号档案里存的那张。' },
+    '0': { k: 'photo', n: '拍照', tip: '这一场老师发的是「拍照签到」，可以传一张图，也可以空着手点一下（看老师开的是哪种）。' },
     '2': { k: 'qr', n: '二维码', tip: '扫老师屏幕上那个码，或者把它下面的文字粘进来。' },
     '3': { k: 'gesture', n: '手势', tip: '手势码在老师的页面里，点一下「签到」自己去取，不用你画。' },
     '4': { k: 'loc', n: '位置', tip: '要坐标。默认用服务端给的签到点，觉得不对可以自己填。' },
@@ -193,6 +196,12 @@
     inputs: {},             // 'aid:field' → 用户填的值
     notes: [],              // [{at, title, msg, kind}] 最近的结果，最多 8 条
     deviceHit: '',          // 撞过「同一设备」的那个 aid（给「换设备码」按钮用）
+
+    /* 签完之后老师有没有顺手发一条签退（参考实现的 SignOutRedirectTips）。
+       有就画一张卡：{aid, id, course, courseId, classId, fid, title, at}。
+       `id` 是 signOutId —— 签退不是另发一个请求，而是**把它当 activeId
+       再走一遍完整的签到流程**（getRedirectDestination 就是这么干的）。 */
+    signOut: null,
 
     /* 账号管理页（独立整页，不是签到面板里的一块） */
     page: 'sign',           // 'sign' | 'acct'
@@ -557,6 +566,12 @@
     if (t.indexOf('faceFail_') === 0) {
       return { ok: false, kind: 'facefail', msg: '人脸没过：' + t.slice(9) };
     }
+    /* 参考实现里这条是「未签到页」的标志（`notSignedPageMarkers`），
+       但它也会作为提交结果回来 —— 说明老师把这场设成了必须拍照。 */
+    if (t.indexOf('请先拍照') >= 0) {
+      return { ok: false, kind: 'photo',
+               msg: '这一场老师要求现场拍照 —— 点「从相册选」挑一张再签（直接点是过不去的）。' };
+    }
     if (t !== 'success') {
       return { ok: false, kind: 'other', msg: t ? ('服务端说：' + t) : '服务端回了个空响应（多半是没登上）' };
     }
@@ -573,12 +588,14 @@
    *     parse_active 逐条对拍过（_lab 的 check_cx_js.py），往它返回的对象上
    *     加字段会让对拍脚本红掉。这里自己解析，字段只取签到要用的那几个。
    *
-   *  筛法照抄参考实现 ChaoxingActivityHelper：
-   *     type ∈ {2, 74}（签到）、status == '1'（进行中）、
-   *     startTime + 20 分钟 > 现在。 */
+   *  筛法照参考实现 ChaoxingActivityHelper 的**列表**口径：
+   *     type ∈ {2, 74}（签到），时间窗两侧放宽（见下面那段注释）。
+   *     参考的列表本身只筛 type，status / 时间都交给服务端判 —— 这里保留
+   *     时间窗（面板是「现在能签什么」），但不再拿 status 当硬门槛。 */
   function parseActives(j, course, now) {
     var out = [];
     var rows = (j && j.data && j.data.activeList) || [];
+    var courseExt = j && j.data && j.data.ext != null ? j.data.ext : null;
     /* ================================================================
      * 🔴 时间单位（2026-12-07 修，这是一条真的「查不到签到」）
      * ================================================================
@@ -599,13 +616,28 @@
       if (!a || typeof a !== 'object') continue;
       var type = Number(a.type);
       if (!(type === 2 || type === 74)) continue;
+      /* ================================================================
+       * 时间窗（放宽过一次，起因是「老师刚发的签到查不到」）
+       * ================================================================
+       * 参考实现的课程活动**列表**（ChaoxingActivityHelper.getActivitiesEntity）
+       * 只筛 type，不筛 status、不筛时间 —— 它把「还能不能签」交给服务端回答
+       * （点下去才知道是「下次早点哦」还是「success2」）。
+       *
+       * 这里不完全照抄：这个面板是「现在能签什么」，把三个月前的活动也列出来
+       * 就是垃圾，而且 `status` 在参考的 UI 里也是按状态图标显示的（结束的
+       * 那几条他自己也不会去点）。所以保留 status，只把**时间窗放宽**：
+       *   · 开始 20 分钟内（参考 checkCourseHaveAvailableActivity 的口径）；
+       *   · **或者**还没到结束时间 —— 老师发一场 30 分钟的签到，第 25 分钟
+       *     才是最常见的情况，按 20 分钟砍掉它等于「眼睁睁看着签不了」。 */
       if (String(a.status) !== '1') continue;
       var start = Number(a.startTime) || 0;
-      if (!start || start + ACT_AVAIL_MS <= nowMs) continue;
+      var end = Number(a.endTime) || 0;
+      var byWindow = !!start && start + ACT_AVAIL_MS > nowMs;
+      var byEnd = !!end && end > nowMs;
+      if (!byWindow && !byEnd) continue;
       var aid = trim(a.id);
       if (!aid) continue;
       var s = SIGNS[trim(a.otherId)] || { k: 'other', n: '活动', tip: '这个形式暂不支持。' };
-      var end = Number(a.endTime) || 0;
       out.push({
         id: aid,
         title: trim(a.nameOne) || '签到',
@@ -620,8 +652,12 @@
         state: trim(a.nameTwo),
         startAt: Math.floor(start / 1000),          // 秒
         endAt: end ? Math.floor(end / 1000) : 0,    // 秒
-        /* 🔴 ext 是新增链路唯一的新参数，丢了它 preSign 会回「校验失败」。 */
-        ext: a.ext
+        /* 🔴 ext 是新增链路唯一的新参数，丢了它 preSign 会回「校验失败」。
+           来源照抄参考实现：`jsonResult.getJSONObject("ext")` —— 也就是
+           **这门课那一份** `data.ext`，不是活动自己的。接口只在课级给，
+           活动级基本是空；以前只读 a.ext，等于每次都把空串发出去。
+           活动级有就当补充（个别学校会带）。 */
+        ext: (courseExt != null ? courseExt : a.ext)
       });
     }
     return out;
@@ -1694,10 +1730,14 @@
     }
 
     return p.then(function () {
-      /* ③ 拍照 */
-      if (act.kind === 'photo' && !carry.objectId) {
+      /* ③ 拍照。参考实现里 otherId="0" 有**两种签法**（PhotoSignScreen 那个
+         开关）：`signByImage(objectId)` 带图、`signByClick()` 不带图直接签。
+         对应到这儿：carry.click 为真就走「点击签到」，否则才等人选图。
+         服务端有 `ifphoto == 1` 表示「必须拍照」，那种场次点签会回
+         「请先拍照」—— 界面上照旧给两颗按钮，让服务端说话，别替它猜。 */
+      if (act.kind === 'photo' && !carry.objectId && !carry.click) {
         S.busy = false;
-        S.wait = { aid: act.id, kind: 'photo' };
+        S.wait = { aid: act.id, kind: 'photo', need: Number(info.ifphoto) === 1 };
         S.scanMsg = '';
         paint();
         return { wait: 'photo' };
@@ -1881,8 +1921,11 @@
         if (loc) pairs.push(['locationResult', locJson(pLat, pLng, loc.address, true)]);
         facePairs(pairs, true);
       } else if (act.kind === 'photo') {
-        /* 顺序照抄 ChaoxingPhotoSigner.addPhotoSignParameter */
-        var oid = carry.objectId || (acct && acct.faceObjectId) || '';
+        /* 顺序照抄 ChaoxingPhotoSigner.addPhotoSignParameter。
+           carry.click = 「点击签到」：参考实现的 signByClick() 就是**不带
+           objectId** 的那一套（参数顺序与 signByImage 完全一样，只少一个），
+           所以这里只需要把 oid 留空，别的不能动。 */
+        var oid = carry.click ? '' : (carry.objectId || (acct && acct.faceObjectId) || '');
         pairs.push(['activeId', act.id]);
         pairs.push(['courseId', act.courseId]);
         pairs.push(['uid', who.puid]);
@@ -1951,6 +1994,18 @@
       });
     }
 
+    /* 服务端说「请先拍照」：说明这一场必须带图。把选择框重新挂回去，
+       别只留一行红字让用户自己猜（参考实现是靠 ifphoto==1 事先拦下的，
+       但有的学校这个字段不填，只有提交时才告诉你）。 */
+    if (res.kind === 'photo' && !carry.objectId) {
+      note(act, res.msg, 'info');
+      S.busy = false;
+      S.wait = { aid: act.id, kind: 'photo', need: true };
+      S.scanMsg = '';
+      paint();
+      return null;
+    }
+
     if (res.kind === 'device') S.deviceHit = act.id;
 
     note(act, res.msg, res.ok ? 'ok' : 'err');
@@ -1964,10 +2019,78 @@
     if (res.ok && res.kind === 'ok') {
       /* 签上了：把这一条从列表里去掉，别让人再点第二次。 */
       S.acts = S.acts.filter(function (x) { return x.id !== act.id; });
+      /* 刚签的这条如果就是「去签退」那一下，卡片该收了 */
+      if (S.signOut && S.signOut.id === act.id) S.signOut = null;
+      /* 顺手看一眼老师有没有发签退（参考实现的 SignOutRedirectTips 就是干这个的） */
+      else rememberSignOut(act, info);
       paint();
       showToast('签上了');
     }
     return null;
+  }
+
+  /**
+   * 签完之后要不要提示「去签退」。
+   *
+   * 参考实现判定三态（`SignOutRedirectTips` + `SignRedirectStatus`）：
+   *   signInId 存在          → 这条本身就是签退活动，指向主签到；
+   *   signOutId 存在         → 签退已发布，点一下把 signOutId 当 activeId 重签；
+   *   只有 signOutPublishTime → 已排期未发布，按钮 disabled + 「将在 … 发布」；
+   *   signOutPublishTimeStamp == 4999（`NO_SIGN_OFF_EVENT`）→ 压根没有签退。
+   *
+   * 这里只做「有就提示」，不自动去签 —— 签退是另一个动作，替人做等于又替他按一次。
+   */
+  function rememberSignOut(act, info) {
+    if (!info || !act) return;
+    var raw = trim(info.signOutPublishTimeStamp);
+    if (raw === '4999') { S.signOut = null; return; }
+    var sid = trim(info.signOutId);
+    if (sid && sid !== '0') {
+      S.signOut = {
+        aid: act.id, id: sid, course: act.course, courseId: act.courseId,
+        classId: act.classId, fid: act.fid, title: act.title, at: nowSec(), publish: 0
+      };
+      return;
+    }
+    /* 只有发布时间：老师排了签退但还没到点。时间戳按位数猜单位（各家不一）。 */
+    var pub = Number(raw) || 0;
+    if (pub > 0) {
+      if (pub > 1e12) pub = Math.floor(pub / 1000);
+      if (pub > nowSec()) {
+        S.signOut = {
+          aid: act.id, id: '', course: act.course, courseId: act.courseId,
+          classId: act.classId, fid: act.fid, title: act.title, at: nowSec(), publish: pub
+        };
+        return;
+      }
+    }
+    S.signOut = null;
+  }
+
+  /** 签退卡：有就画，画在列表下面、结果上面。 */
+  function renderSignOut() {
+    var s = S.signOut;
+    if (!s) return '';
+    var h = ['<div class="cxm-card">'];
+    h.push('<div class="cxm-act-h"><div class="cxm-act-t">' +
+           '<div class="cxm-act-name">' + esc(s.course ? s.course + ' · ' : '') + '签退</div>' +
+           '<div class="cxm-act-meta">' + esc(s.publish ? '已排期，还没到时间' : '已发布，可以签') + '</div>' +
+           '</div><span class="cxm-chip">签退</span></div>');
+    if (s.publish) {
+      var t = new Date(s.publish * 1000);
+      h.push('<div class="cxm-tip">老师发了签退，还没到发布时间（' +
+             esc(patch2(t.getHours()) + ':' + patch2(t.getMinutes())) +
+             '）。到点了再点一次「刷新列表」。</div>');
+    } else {
+      h.push('<div class="cxm-tip">「' + esc(s.title || '') +
+             '」签完之后还发了签退。签退要单独点一下 —— ' +
+             '点这一下会把签退加成列表里的一条（它可能是签到码、位置或二维码），' +
+             '在那边按你平时签到的样子签。</div>');
+      h.push('<div class="cxm-btns"><button class="cxm-btn primary" data-cx="signout"' +
+             (S.busy ? ' disabled' : '') + '>把签退加到列表</button></div>');
+    }
+    h.push('</div>');
+    return h.join('');
   }
 
   /* ==================================================================
@@ -2046,15 +2169,17 @@
     '.cxm-spot{flex:none;height:44px;padding:0 14px;border-radius:999px;font-size:13px;',
     'font-family:inherit;color:var(--text);background:var(--row-bg);border:1px solid var(--line-strong)}',
     '.cxm-spot.on{color:#fff;background:var(--accent-grad);border-color:transparent}',
-    '.cxm-tip.warn{color:#b4441f}',
+    '.cxm-tip.warn{color:#9a3a19}',
 
     /* 结果 */
     '.cxm-note{display:flex;gap:8px;padding:8px 0;border-bottom:1px solid var(--rule);font-size:13px;',
     'color:var(--cxm-sub);line-height:1.5}',
     '.cxm-note:last-child{border-bottom:0}',
     '.cxm-note b{flex:none;font-weight:600;color:var(--text)}',
-    '.cxm-note.ok b{color:#1c7a4a}',
-    '.cxm-note.err b{color:#b4441f}',
+    /* 这两个颜色是量过的：在 --row-bg（浅灰 #D8DADC 一带）上要 ≥ 4.5:1。
+       原来的 #1c7a4a / #b4441f 只有 3.8:1 / 4.0:1 —— 13px 的小字不够看。 */
+    '.cxm-note.ok b{color:#146039}',
+    '.cxm-note.err b{color:#9a3a19}',
     '.cxm-empty{padding:26px 0;text-align:center;color:var(--cxm-faint);font-size:13px;line-height:1.6}',
 
     /* 扫码（自带一层，别动 app.js 那个 #wtScan —— 它按 mode 分流结果） */
@@ -2227,7 +2352,12 @@
       return h.join('');
     }
     if (w.kind === 'photo') {
-      h.push('<div class="cxm-tip">' + esc(w.msg || '这一场要一张现场照片') + '</div>');
+      /* 这一档是参考实现那个开关的两半：带图（signByImage）或不带图（signByClick）。
+         `w.need` 来自 signInfo 的 `ifphoto==1`（老师要求必须拍照）—— 那种场次
+         点签会被服务端回「请先拍照」，所以直接把话说明白，别让人白点一次。 */
+      h.push('<div class="cxm-tip">' +
+             esc(w.msg || (w.need ? '这一场老师要求拍照，得选一张图' : '这一场可以拍照签，也可以直接点一下签')) +
+             '</div>');
       h.push('<div class="cxm-photo">' +
              '<img src="' + esc(S.faceMsg || '') + '" alt=""' +
              (S.faceMsg ? '' : ' hidden') + '>' +
@@ -2240,6 +2370,11 @@
       if (acct && acct.faceObjectId) {
         h.push('<button class="cxm-btn ghost" data-cx="profilephoto" data-aid="' + esc(act.id) +
                '"' + (S.busy ? ' disabled' : '') + '>用账号里那张</button>');
+      }
+      /* 不强制拍照时才给「直接签」——强制的那种给了也只是让它回一句「请先拍照」 */
+      if (!w.need) {
+        h.push('<button class="cxm-btn ghost" data-cx="photoclick" data-aid="' + esc(act.id) +
+               '"' + (S.busy ? ' disabled' : '') + '>直接签（不传图）</button>');
       }
       h.push('</div>');
       return h.join('');
@@ -2384,11 +2519,14 @@
       h.push('<button class="cxm-btn ghost" data-cx="scan" data-aid="' + esc(act.id) +
              '"' + (S.busy ? ' disabled' : '') + '>扫一下</button>');
     }
+    /* 正在等用户操作（点滑块 / 选照片）时不再给「签到」：那一颗会重新走一遍
+       预检，把服务端刚给的 enc2/validate 丢掉，等于让人白点一次。 */
+    var waiting = !!(S.wait && S.wait.aid === act.id);
     if (act.kind === 'other') {
       /* 未知类型（签到码以外的自定义活动）：不猜，直接送人回学习通。
          一颗永远失败的按钮比没有按钮更伤人 —— 会让人以为是网络问题。 */
       h.push('<button class="cxm-btn" data-cx="app">用学习通 App 签</button>');
-    } else {
+    } else if (!waiting) {
       h.push('<button class="cxm-btn primary" data-cx="sign" data-aid="' + esc(act.id) + '"' +
              (S.busy ? ' disabled' : '') + '>签到</button>');
     }
@@ -2435,6 +2573,9 @@
     h.push('<button class="cxm-btn" data-cx="who"' + (S.busy ? ' disabled' : '') + '>取身份</button>');
     h.push('<button class="cxm-btn primary" data-cx="refresh"' + (S.busy ? ' disabled' : '') + '>' +
            (S.busy ? '请稍等…' : '刷新列表') + '</button>');
+    /* 列表里没有的那一场（别的班、老师刚发）：直接扫老师的码。
+       参考实现也是「码里的 aid 才算数」，不看自己的列表。 */
+    h.push('<button class="cxm-btn ghost" data-cx="qrscan"' + (S.busy ? ' disabled' : '') + '>扫老师的码</button>');
     h.push('</div>');
 
     if (S.scanMsg) h.push('<div class="cxm-tip">' + esc(S.scanMsg) + '</div>');
@@ -2446,7 +2587,7 @@
     } else if (!S.acts.length) {
       h.push('<div class="cxm-empty">' +
              (S.scanAt ? '现在没有可以签的签到。<br>（扫了 ' + S.courses.length + ' 门课，' +
-                         '只列开始 20 分钟内的）'
+                         '只列还在进行中的：开始 20 分钟内，或者还没到结束时间）'
                        : '还没扫。<br>点「刷新列表」看看现在有没有。') +
              '</div>');
     } else {
@@ -2454,6 +2595,9 @@
     }
 
     /* 结果 */
+    var so = renderSignOut();
+    if (so) h.push(so);
+
     h.push(renderNotes());
 
     /* 兜底出口：未知类型 / 要真人脸的时候，唯一正确的动作是回学习通。
@@ -2549,6 +2693,58 @@
       return;
     }
 
+    /* 签退：把 signOutId 当 activeId 再走一遍完整签到流程。
+       参考实现的 getRedirectDestination 就是拿它去读一次 getPPTActiveInfo，
+       拿到 otherId 之后按类型造 destination（extContent 传空串），然后走同一套
+       Signer。
+
+       这里不另写一套提交，而是**把签退当成列表里的一条活动插进去再展开** ——
+       签退本身可能是签到码（要让老师念）、位置、二维码，哪一种都得有各自的
+       输入框；再造一套界面等于把五套参数抄两遍，迟早抄歪。
+
+       ⚠️ 这一段必须在下面那句 `var a = actById(aid); if (!a) return;` **之前**：
+       签退卡不属于列表里的任何一条活动（它没有 data-aid），摆在后面会被
+       `!a` 直接 return 掉 —— 点了毫无反应，正是最难查的那种。 */
+    if (act === 'signout') {
+      var so = S.signOut;
+      if (!so || !so.id) { showToast('这条签退还没发布'); return; }
+      if (S.busy) return;
+      S.busy = true;
+      S.scanMsg = '正在读签退活动…';
+      paint();
+      withAcct(curAcct(), function () { return signInfo(so.id); }).then(function (info) {
+        var oid = trim(info.otherId);
+        var s = SIGNS[oid] || { k: 'other', n: '签退' };
+        if (s.k === 'other') {
+          throw mk('这条签退的类型（otherId=' + (oid || '空') + '）暂时签不了 —— 回学习通点一下', 'other');
+        }
+        /* 已有的就不重复插（老师的签退有时本身也会出现在自己的活动列表里） */
+        var exists = actById(so.id);
+        if (!exists) {
+          S.acts.unshift({
+            id: so.id, title: '签退', course: so.course, courseId: so.courseId,
+            classId: so.classId, fid: so.fid, otherId: oid, kind: s.k,
+            kindName: s.n, tip: s.tip, ext: '', state: '签退', startAt: so.at, endAt: 0,
+            info: info
+          });
+        }
+        S.opened[so.id] = true;
+        S.signOut = null;          /* 卡片收掉，改成列表里的一条 */
+        if (s.k === 'loc' && !exists) loadPoint(actById(so.id));
+        note(null, '签退读出来了（' + s.n + '），在上面那条里签', 'info');
+      }).catch(function (e) {
+        note(null, msgOf(e), 'err');
+      }).then(function () {
+        S.busy = false;
+        S.scanMsg = '';
+        paint();
+      });
+      return;
+    }
+
+    /* 「扫老师的码」不针对列表里的某一条，所以必须摆在 `!a` 那道闸之前 */
+    if (act === 'qrscan') { scanStart('', 'free'); return; }
+
     var a = actById(aid);
     if (!a) return;
 
@@ -2636,6 +2832,21 @@
       });
       return;
     }
+
+    /* 点击签到：otherId="0" 的另一半。
+       参考实现里 `signByClick()` 与 `signByImage(objectId)` 参数完全一样，
+       只差一个 objectId —— 所以这里只需要把 carry.click 打开，
+       submitAll 那边就不会塞照片。 */
+    if (act === 'photoclick') {
+      var cka = curAcct();
+      if (!whoOf(cka)) { showToast('这个账号还没有身份 —— 点「取身份」'); return; }
+      S.busy = false;
+      S.wait = null;
+      signOne(a, { click: true, skipPre: true });
+      return;
+    }
+
+    /* 签退的分支在上面（它没有 data-aid，不能挂在这句之后） */
 
     if (act === 'resetdev') {
       var nd = '';
@@ -2729,6 +2940,8 @@
        会让人以为这一场一律签不了。 */
     S.deviceHit = '';
     S.scanFail = '';
+    /* 上一轮的签退卡跟着旧列表一起作废 —— 重扫之后该由新数据说话 */
+    S.signOut = null;
     S.scanMsg = '正在问课程列表…';
     paint();
 
@@ -2739,8 +2952,9 @@
     withAcct(acct, function () {
       /* 扫之前先对一次账：罐子里要是别人，扫出来的课是别人的，
          界面上却写着「账号：某某」—— 那种错不会报错。 */
-      assertJar(S.who);
-      return N.courses(N.signHttp).then(function (list) {
+      return verifyJar(S.who).then(function () {
+        return N.courses(N.signHttp);
+      }).then(function (list) {
         S.courses = (list || []).filter(function (c) {
           return c && c.courseId && c.classId;
         }).slice(0, MAX_COURSE);
@@ -3142,7 +3356,7 @@
 
   /* ---------------------------------------------------------------- 扫码 */
 
-  var SCAN = { stream: null, timer: 0, canvas: null, ctx: null, aid: '' };
+  var SCAN = { stream: null, timer: 0, canvas: null, ctx: null, aid: '', mode: '' };
 
   function scanStop() {
     if (SCAN.timer) { clearInterval(SCAN.timer); SCAN.timer = 0; }
@@ -3156,15 +3370,23 @@
 
   /** 自己的扫码。**不复用 app.js 的 wtScanOpen** —— 那个按 mode 分流结果
    *  （water/qzxy/wash），加一个 mode 就要改 app.js，这个模块的约定是不动它。
-   *  但 jsQR 是全局按需加载的（wtLoadJsQR），那一份照用。 */
-  function scanStart(aid) {
+   *  但 jsQR 是全局按需加载的（wtLoadJsQR），那一份照用。
+   *
+   *  两种用法：
+   *    scanStart(aid)   —— 扫到的内容填进那条活动的二维码输入框；
+   *    scanStart('', 'free') —— 「扫一下老师的码」：不看列表，直接照着码里
+   *      的 aid 去问签到信息，问出类型再决定怎么签（参考实现
+   *      `getScannedQRCodeDestination` 就是这么干的 —— 码里的 aid 才算数，
+   *      活动不在自己列表里也能签）。 */
+  function scanStart(aid, mode) {
     ensureDom();
     var load = window.wtLoadJsQR;
     if (typeof load !== 'function') {
       showToast('这台设备没有扫码组件，直接粘贴二维码内容');
       return;
     }
-    SCAN.aid = aid;
+    SCAN.aid = aid || '';
+    SCAN.mode = mode || '';
     D.scan.hidden = false;
     D.scanTip.textContent = '正在打开相机…';
 
@@ -3206,6 +3428,12 @@
       var img = SCAN.ctx.getImageData(0, 0, cw, ch);
       var got = window.jsQR(img.data, cw, ch);
       if (got && got.data) {
+        if (SCAN.mode === 'free') {
+          var text = got.data;
+          scanStop();
+          adoptQr(trim(text));
+          return;
+        }
         var aid = SCAN.aid;
         S.inputs[aid + ':qr'] = got.data;
         scanStop();
@@ -3217,8 +3445,70 @@
     }
   }
 
-  /* ---------------------------------------------------------------- 开 / 关 */
+  /**
+   * 「扫一下老师的码」：不看列表，直接照码里的 aid 去问签到信息，问出
+   * otherId 再决定怎么签。
+   *
+   * 参考实现 `getScannedQRCodeDestination` 是同一套口径 —— **码里的 aid 才
+   * 算数**：活动不在自己的列表里（别的班的、列表还没刷出来、老师刚发的）也
+   * 能签。这里把问到的类型当成列表里的一条插进去，后面的输入框、滑块、人脸
+   * 全部复用，不另写一条提交路径。
+   */
+  function adoptQr(text) {
+    if (S.busy) return;
+    var qr;
+    try { qr = parseQr(text); } catch (e) { note(null, msgOf(e), 'err'); paint(); return; }
+    var aid = trim(qr.aid);
+    if (!aid) {
+      note(null, '这个码里没有活动 id —— 可能不是签到二维码，或者得用相册里那张原图', 'err');
+      paint();
+      return;
+    }
+    var cw = whoOf(curAcct());
+    if (!cw) { showToast('这个账号还没有身份 —— 点「取身份」'); return; }
+    S.who = cw;
+    var had = actById(aid);
+    if (had) {
+      S.inputs[aid + ':qr'] = text;
+      S.opened[aid] = true;
+      note(had, '码填进去了 —— 点「签到」', 'info');
+      paint();
+      return;
+    }
+    S.busy = true;
+    S.scanMsg = '正在问这个码是哪一场…';
+    paint();
+    withAcct(curAcct(), function () { return signInfo(aid); }).then(function (info) {
+      var oid = trim(info.otherId);
+      var s = SIGNS[oid];
+      if (!s) {
+        throw mk('这个码指向的签到类型（otherId=' + (oid || '空') + '）签不了 —— 回学习通点一下', 'other');
+      }
+      /* 列表里没有它：按 signInfo 里的课程信息造一条，剩下的流程一模一样 */
+      var pseudo = {
+        id: String(aid), title: trim(info.nameOne) || '扫码签到', course: '',
+        courseId: trim(info.courseId), classId: trim(info.clazzid || info.classId),
+        fid: cw.fid, otherId: oid, kind: s.k, kindName: s.n, tip: s.tip,
+        ext: '', state: '扫码', startAt: nowSec(), endAt: 0, info: info
+      };
+      S.acts.unshift(pseudo);
+      /* 按类型把扫到的东西填到对应的那一栏。只有「二维码签到」能吃这个码：
+         它是实时码，enc 就在里面。别的类型（签到码/手势）码里那串不是老师
+         要的那一位，填进去只会让人以为填好了，所以不填。 */
+      if (s.k === 'qr') S.inputs[aid + ':qr'] = text;
+      S.opened[aid] = true;
+      if (s.k === 'loc') loadPoint(pseudo);
+      note(null, '扫到一个' + s.n + '，在上面那条里签', 'info');
+    }).catch(function (e) {
+      note(null, msgOf(e), 'err');
+    }).then(function () {
+      S.busy = false;
+      S.scanMsg = '';
+      paint();
+    });
+  }
 
+  /* ---------------------------------------------------------------- 开 / 关 */
   function open() {
     ensureDom();
     D.mask.hidden = false;
@@ -3276,7 +3566,7 @@
   }
 
   /* ==================================================================
-   * 九、暗门：功能页标题一秒内连点五次
+   * 九、暗门：功能页标题按住三秒
    * ================================================================== */
 
   function attachKnock() {
@@ -3287,23 +3577,70 @@
     if (title.getAttribute('data-cxsign-knock')) return;
     title.setAttribute('data-cxsign-knock', '1');
 
-    /* 连点会选中文字、弹出选区手柄，那一排蓝色高亮等于把暗门写脸上。
+    /* 长按会选中文字、弹系统菜单，那一排高亮等于把暗门写脸上。
        和 #updTitle 一样禁掉选中/长按菜单（见 app.css 里那段注释）。 */
     title.style.webkitUserSelect = 'none';
     title.style.userSelect = 'none';
     title.style.webkitTouchCallout = 'none';
     title.style.touchAction = 'manipulation';
 
-    var taps = [];
-    title.addEventListener('click', function () {
-      var t = Date.now();
-      taps = taps.filter(function (x) { return t - x < TAP_WINDOW; });
-      taps.push(t);
-      if (taps.length >= TAP_NEED) {
-        taps = [];
+    var timer = 0;
+    var sx = 0;
+    var sy = 0;
+
+    function stop() {
+      if (timer) { clearTimeout(timer); timer = 0; }
+    }
+
+    function start(x, y) {
+      stop();
+      sx = x; sy = y;
+      timer = setTimeout(function () {
+        timer = 0;
+        /* 按住三秒手指会发麻，给一下震动回应「收到了」，否则人不知道
+           自己是按够了还是没按够 —— 这个手势没有别的可见进度。 */
+        try { if (navigator.vibrate) navigator.vibrate(14); } catch (e) { /* 不支持就算了 */ }
         open();
-      }
-    });
+      }, HOLD_MS);
+    }
+
+    /* 手指一挪就当是在滑页面：取消。没有这条，单手划屏幕时压在标题上的
+       那一下会照样计时，滑到一半面板自己弹出来。 */
+    function move(x, y) {
+      if (!timer) return;
+      if (Math.abs(x - sx) > HOLD_SLOP || Math.abs(y - sy) > HOLD_SLOP) stop();
+    }
+
+    if (window.PointerEvent) {
+      title.addEventListener('pointerdown', function (e) { start(e.clientX, e.clientY); });
+      title.addEventListener('pointermove', function (e) { move(e.clientX, e.clientY); });
+      title.addEventListener('pointerup', stop);
+      title.addEventListener('pointercancel', stop);
+      title.addEventListener('pointerleave', stop);
+    } else {
+      /* 老 WebView 没有 Pointer Events：触摸走一套，鼠标再走一套。 */
+      title.addEventListener('touchstart', function (e) {
+        var t = e.touches && e.touches[0];
+        if (t) start(t.clientX, t.clientY);
+      }, { passive: true });
+      title.addEventListener('touchmove', function (e) {
+        var t = e.touches && e.touches[0];
+        if (t) move(t.clientX, t.clientY);
+      }, { passive: true });
+      title.addEventListener('touchend', stop);
+      title.addEventListener('touchcancel', stop);
+      title.addEventListener('mousedown', function (e) { start(e.clientX, e.clientY); });
+      title.addEventListener('mousemove', function (e) { move(e.clientX, e.clientY); });
+      title.addEventListener('mouseup', stop);
+      title.addEventListener('mouseleave', stop);
+    }
+
+    /* 长按在部分 WebView 上还会弹「复制/搜索」菜单，直接掐掉。 */
+    title.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+    /* 页面被切走 / 锁屏时计时器不该继续跑 —— 回来会莫名其妙看见面板。 */
+    window.addEventListener('blur', stop);
+    document.addEventListener('visibilitychange', stop);
   }
 
   /* app.js 可能在这次 defer 执行之后才把页面结构挂好（不同版本不一样），
