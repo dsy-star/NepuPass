@@ -218,7 +218,7 @@
     /* 地址库那一页的编辑态：spotEdit = 正在改哪一条（'' = 在新增），
        spotDraft = 页面上那三个输入框里现在的值。 */
     spotEdit: '',
-    spotDraft: { name: '', lat: '', lng: '' },           // 'sign' | 'acct'
+    spotDraft: { label: '', addr: '', lat: '', lng: '' },           // 'sign' | 'acct'
     acctEdit: '',           // 账号页里正在展开的账号 id
     draft: { phone: '', pwd: '' },   // 登录表单
     loginBusy: false,
@@ -406,11 +406,16 @@
         if (!lat || !lng) continue;
         /* id 是「这一条」的稳定标识：改了名字也还是同一条。老数据没有 id，
            用序号+坐标派生一个（同一份老数据每次派生结果一样，够用）。 */
+        /* 两个名字：
+           label —— 只给自己看，药丸/列表上显示，图短好认；
+           addr  —— 提交给服务端、老师和签到记录里显示的地点名。
+           老数据只有一个 name，就同时当作两个名字。 */
+        var lb = trim(s.label) || trim(s.name) || '位置';
         out.push({
           id: trim(s.id) || ('sp' + i + '_' + lat + '_' + lng),
-          name: trim(s.name) || '位置',
-          lat: lat, lng: lng,
-          addr: trim(s.addr) || trim(s.name) || '位置'
+          label: lb,
+          addr: trim(s.addr) || lb,
+          lat: lat, lng: lng
         });
       }
       return out.slice(0, MAX_SPOT);
@@ -438,18 +443,20 @@
    */
   function spotUpsert(rec) {
     var list = spotsLoad();
-    var name = trim(rec.name) || '位置';
+    var label = trim(rec.label) || trim(rec.addr) || '位置';
+    var addr = trim(rec.addr) || label;
     var lat = trim(rec.lat), lng = trim(rec.lng);
     var id = trim(rec.id);
     var hit = -1;
     if (id) {
       for (var i = 0; i < list.length; i++) if (list[i].id === id) { hit = i; break; }
     }
+    /* 没有 id 时按 label 覆盖：改个坐标又存一次，不该冒出两个「三教 305」。 */
     if (hit < 0) {
-      for (var k = 0; k < list.length; k++) if (list[k].name === name) { hit = k; break; }
+      for (var k = 0; k < list.length; k++) if (list[k].label === label) { hit = k; break; }
     }
-    var out = { id: (hit >= 0 ? list[hit].id : mkSpotId()), name: name,
-                lat: lat, lng: lng, addr: trim(rec.addr) || name };
+    var out = { id: (hit >= 0 ? list[hit].id : mkSpotId()), label: label,
+                addr: addr, lat: lat, lng: lng };
     if (hit >= 0) list[hit] = out; else list.push(out);
     if (list.length > MAX_SPOT) list = list.slice(list.length - MAX_SPOT);
     spotsSave(list);
@@ -459,7 +466,7 @@
   function spotRemove(id) {
     var list = spotsLoad(), keep = [], gone = '', k = trim(id);
     for (var i = 0; i < list.length; i++) {
-      if (list[i].id === k) { gone = list[i].name; continue; }
+      if (list[i].id === k) { gone = list[i].label; continue; }
       keep.push(list[i]);
     }
     spotsSave(keep);
@@ -711,8 +718,10 @@
   function judge(text) {
     var t = trim(text);
     if (t.indexOf('[face]') === 0) {
-      return { ok: false, kind: 'face',
-               msg: '这次要**现拍**一张脸（老师开了活体）：' + t.slice(6) + '。账号里存的照片替换不了现场那一张，用学习通 App 签。' };
+      /* 与参考 checkSignResult 一致：直接保留 [face] 后的服务端原因。
+         [face] 只是人脸错误前缀，不等于「老师开了活体」。 */
+      return { ok: false, kind: 'face', phase: 'sign-submit', raw: t,
+               msg: t.slice(6) || '服务端返回人脸校验失败（未附原因）' };
     }
     if (t === 'success2') return { ok: false, kind: 'late', msg: '迟到了，或者这场已经结束（服务端只认「开始后 20 分钟内」）。' };
     if (t === 'fail-need-qrcode') return { ok: false, kind: 'qr', msg: '服务端要二维码里的 enc —— 重新扫一次老师那个码。' };
@@ -736,7 +745,13 @@
                msg: '服务端要滑块验证码。' };
     }
     if (t.indexOf('faceFail_') === 0) {
-      return { ok: false, kind: 'facefail', msg: '人脸没过：' + t.slice(9) };
+      /* 后面那个数字是服务端给的人脸失败码。参考实现拿它做一次
+         `faceFailCode=<码> + faceFailConfirmed=1` 的重发
+         （ChaoxingSigner.kt:457-460、469-494）。以前这里只把原文塞进 msg，
+         重发时少了 faceFailCode —— 服务端照样按「没确认」处理。 */
+      var fc = t.slice(9);
+      return { ok: false, kind: 'facefail', failCode: /^\d+$/.test(fc) ? fc : '',
+               msg: '人脸没过：' + fc };
     }
     /* 参考实现里这条是「未签到页」的标志（`notSignedPageMarkers`），
        但它也会作为提交结果回来 —— 说明老师把这场设成了必须拍照。 */
@@ -1747,7 +1762,24 @@
     return http('GET', u, '', preSignUrlOf(act, who)).then(function (r) {
       var j = json(r);
       var enc = j && j.enc;
-      if (!enc) throw mk('换 enc 失败（' + (mdText(r) || '空响应') + '）', 'face');
+      if (!enc) {
+        /* 这是预校验阶段，不是最终签到结果。未知 code 只记录、不猜释义；
+           特别是 CFR007，参考源码没有它的解释表。 */
+        var detail = trim(j && (j.msg || j.message));
+        var serverCode = trim(j && j.code);
+        var err = mk('人脸预校验未返回 enc' +
+          (serverCode ? '（服务端码：' + serverCode + '）' : '') +
+          (detail ? '：' + detail : '') +
+          '；原始响应：' + (mdText(r) || '空响应'), 'face');
+        err.phase = 'face-precheck';
+        err.serverCode = serverCode;
+        /* 把实际发出去的形状也带出来（faceResult 太长，只留长度）：
+           用户报「原项目能拿到」时，这一行就是他那边可以对照的东西。 */
+        err.reqShape = 'GET check-face-result activeId=' + act.id +
+          ' faceResult(len)=' + fr.length +
+          ' referer=' + preSignUrlOf(act, who);
+        throw err;
+      }
       return { enc: String(enc), code: String((j && j.code) || '') };
     });
   }
@@ -2082,7 +2114,8 @@
     };
   }
 
-  /** 一次签到的完整流程。opt: {code, qr, tight, retryLoc, validate, face, objectId, enc2, faceFail} */
+  /** 一次签到的完整流程。
+   *  opt: {code, qr, tight, retryLoc, validate, face, objectId, enc2, faceFail, faceFailCode} */
   function signOne(act, opt) {
     opt = opt || {};
     if (S.busy) return Promise.resolve();
@@ -2300,6 +2333,9 @@
       pairs.push(['faceEnc', carry.face.enc]);
       pairs.push(['faceCode', carry.face.code || '']);
       pairs.push(['faceFailConfirmed', carry.faceFail ? '1' : '0']);
+      /* 重发时必须把上一次的失败码原样带回去 —— 参考实现只在这一步加它
+         （ChaoxingSigner.kt:486-487），第一次不带。 */
+      if (carry.faceFail && carry.faceFailCode) pairs.push(['faceFailCode', carry.faceFailCode]);
       return pairs;
     }
 
@@ -2471,7 +2507,7 @@
       return signOne(act, {
         code: carry.code, qr: carry.qr, tight: carry.tight,
         validate: carry.validate, face: carry.face, objectId: carry.objectId,
-        faceFail: true
+        faceFail: true, faceFailCode: res.failCode || ''
       });
     }
 
@@ -3037,7 +3073,8 @@
       var on = trim(S.inputs[act.id + ':lat']) === trim(s.lat) &&
                trim(S.inputs[act.id + ':lng']) === trim(s.lng);
       h.push('<button class="cxm-spot' + (on ? ' on' : '') + '" data-cx="spot" data-aid="' + aid +
-             '" data-id="' + esc(s.id) + '">' + esc(s.name) + '</button>');
+             '" data-id="' + esc(s.id) + '" title="老师看到：' + esc(s.addr) + '">' +
+             esc(s.label) + '</button>');
     }
     /* 不管摆了几个，都留一个进地址库的口子 —— 那里能改名、能改坐标、能删。 */
     h.push('<button class="cxm-spot" data-cx="spotbox" data-aid="' + aid + '">地址库' +
@@ -3660,7 +3697,8 @@
       if (!sp) { showToast('这个地点不在了'); return; }
       S.inputs[aid + ':lat'] = sp.lat;
       S.inputs[aid + ':lng'] = sp.lng;
-      S.inputs[aid + ':addr'] = sp.addr || sp.name;
+      /* 填「地点」这一栏的是 addr（老师看到的那个），不是 label（自己看的别名）。 */
+      S.inputs[aid + ':addr'] = sp.addr || sp.label;
       paint();
       return;
     }
@@ -3674,7 +3712,9 @@
       var p3 = normLatLng(lat, lng);
       if (!p3) { showToast('这两个数不像是经纬度，先改一下'); return; }
       var name = trim(S.inputs[aid + ':addr']) || (num6(p3.lat) + ', ' + num6(p3.lng));
-      spotUpsert({ name: name, lat: num6(p3.lat), lng: num6(p3.lng), addr: name });
+      /* 面板上只有一个「地点」栏，它是给老师看的那个名字；
+         自己看的别名先照抄，想改就进地址库改。 */
+      spotUpsert({ label: name, addr: name, lat: num6(p3.lat), lng: num6(p3.lng) });
       showToast('存进地址库了：' + name);
       paint();
       return;
@@ -3965,7 +4005,7 @@
     var d = ensureDom();
     S.page = 'spots';
     S.spotEdit = '';
-    S.spotDraft = { name: '', lat: '', lng: '' };
+    S.spotDraft = { label: '', addr: '', lat: '', lng: '' };
     S.pgMsg = '';
     if (d.pgTitle) d.pgTitle.textContent = '地址库';
     /* 面板整块收起来（同账号页的道理：整屏不透明，留着只会两层一起被读屏念）。 */
@@ -3977,7 +4017,7 @@
   function closeSpots() {
     S.page = 'sign';
     S.spotEdit = '';
-    S.spotDraft = { name: '', lat: '', lng: '' };
+    S.spotDraft = { label: '', addr: '', lat: '', lng: '' };
     if (D) {
       D.pg.hidden = true;
       D.mask.hidden = false;
@@ -3998,10 +4038,14 @@
     h.push('<div class="cxm-arow' + (on ? ' on' : '') + '">');
     h.push('<div class="cxm-ah">');
     h.push('<div style="flex:1;min-width:0">');
-    h.push('<div class="cxm-aname">' + esc(sp.name) + '</div>');
+    /* 「在改」跟着名字走：放在右边缘会和「改/删」两颗按钮挤在一起。 */
+    h.push('<div class="cxm-aname">' + esc(sp.label) +
+           (on ? '<span class="cxm-tag on" style="display:inline-block;margin-left:6px;vertical-align:2px">在改</span>' : '') +
+           '</div>');
+    h.push('<div class="cxm-ameta">老师看到：' + esc(sp.addr) + '</div>');
     h.push('<div class="cxm-ameta">' + esc(sp.lat) + ', ' + esc(sp.lng) + '</div>');
     h.push('</div>');
-    if (on) h.push('<span class="cxm-tag on">在改</span>');
+
     /* 两颗小按钮挤在名字右边：每条地址占一行就够了。
        flex:none 是必需的 —— .cxm-btn 默认 flex:1，不写就会被拉成一整条。 */
     h.push('<button class="cxm-btn ghost cxm-btn-sm" style="flex:none;min-width:64px" data-sx="sedit" data-id="' +
@@ -4015,12 +4059,17 @@
 
   /* 底部那张表单（新增和编辑共用，靠 S.spotEdit 区分）。 */
   function spotForm() {
-    var dk = S.spotDraft || { name: '', lat: '', lng: '' };
+    var dk = S.spotDraft || { label: '', addr: '', lat: '', lng: '' };
     var editing = !!trim(S.spotEdit);
     var h = [];
-    h.push('<div class="cxm-f"><label>名字</label>' +
-           '<input class="cxm-in" data-si="name" value="' + esc(dk.name) +
-           '" placeholder="三教 305 / 宿舍 / 图书馆"></div>');
+    /* 两个名字：label 给自己看（药丸上显示，短一点好点），
+       addr 给老师看（提交时进 name/address，签到记录里显示）。 */
+    h.push('<div class="cxm-f"><label>自己看的</label>' +
+           '<input class="cxm-in" data-si="label" value="' + esc(dk.label) +
+           '" placeholder="三教 305（药丸上显示这个）"></div>');
+    h.push('<div class="cxm-f"><label>老师看的</label>' +
+           '<input class="cxm-in" data-si="addr" value="' + esc(dk.addr) +
+           '" placeholder="第一教学楼 302（签到记录里显示这个）"></div>');
     h.push('<div class="cxm-f"><label>纬度</label>' +
            '<input class="cxm-in" data-si="lat" inputmode="decimal" value="' + esc(dk.lat) +
            '" placeholder="46.6046"></div>');
@@ -4049,6 +4098,8 @@
     var editing = trim(S.spotEdit);
     var h = [];
     h.push('<div class="cxm-tip">这里配好的地点，签到的时候点一下就能用。' +
+           '每条有两个名字：<b>自己看的</b>（药丸上显示，短一点好点）和' +
+           '<b>老师看的</b>（提交上去、签到记录里显示的地点）。' +
            '最多存 ' + MAX_SPOT + ' 个，现在存了 ' + list.length + ' 个。</div>');
     if (S.pgMsg) h.push('<div class="cxm-tip">' + esc(S.pgMsg) + '</div>');
     if (!list.length) {
@@ -4074,21 +4125,21 @@
     var act = el.getAttribute('data-sx');
     if (!act) return;
     var id = el.getAttribute('data-id') || '';
-    var dk = S.spotDraft || { name: '', lat: '', lng: '' };
+    var dk = S.spotDraft || { label: '', addr: '', lat: '', lng: '' };
 
     if (act === 'sedit') {
       var sp = spotById(id);
       if (!sp) { S.pgMsg = '这条不在了'; renderSpots(); return; }
       S.spotEdit = sp.id;
-      S.spotDraft = { name: sp.name, lat: sp.lat, lng: sp.lng };
-      S.pgMsg = '在下面改「' + sp.name + '」，改完点「存下这一条」';
+      S.spotDraft = { label: sp.label, addr: sp.addr, lat: sp.lat, lng: sp.lng };
+      S.pgMsg = '在下面改「' + sp.label + '」，改完点「存下这一条」';
       renderSpots();
       return;
     }
 
     if (act === 'sdel') {
       var gone = spotRemove(id);
-      if (S.spotEdit === id) { S.spotEdit = ''; S.spotDraft = { name: '', lat: '', lng: '' }; }
+      if (S.spotEdit === id) { S.spotEdit = ''; S.spotDraft = { label: '', addr: '', lat: '', lng: '' }; }
       S.pgMsg = gone ? ('删了：' + gone) : '这条不在了';
       renderSpots();
       return;
@@ -4096,7 +4147,7 @@
 
     if (act === 'scancel') {
       S.spotEdit = '';
-      S.spotDraft = { name: '', lat: '', lng: '' };
+      S.spotDraft = { label: '', addr: '', lat: '', lng: '' };
       S.pgMsg = '';
       renderSpots();
       return;
@@ -4109,11 +4160,13 @@
         renderSpots();
         return;
       }
-      var nm = trim(dk.name) || ('地点 ' + (spotsLoad().length + 1));
-      var rec = spotUpsert({ id: S.spotEdit, name: nm, lat: num6(p.lat), lng: num6(p.lng) });
+      var nm = trim(dk.label) || trim(dk.addr) || ('地点 ' + (spotsLoad().length + 1));
+      var ad = trim(dk.addr) || nm;
+      var rec = spotUpsert({ id: S.spotEdit, label: nm, addr: ad,
+                             lat: num6(p.lat), lng: num6(p.lng) });
       S.spotEdit = '';
-      S.spotDraft = { name: '', lat: '', lng: '' };
-      S.pgMsg = '存好了：' + rec.name + '（' + rec.lat + ', ' + rec.lng + '）' +
+      S.spotDraft = { label: '', addr: '', lat: '', lng: '' };
+      S.pgMsg = '存好了：' + rec.label + '（老师看到：' + rec.addr + '）' +
                 (p.swapped ? ' · 两个数看着填反了，已自动换过来' : '');
       renderSpots();
       return;
@@ -4149,8 +4202,8 @@
     if (!el || !el.getAttribute) return;
     var k = el.getAttribute('data-si');
     if (!k) return;
-    if (!S.spotDraft) S.spotDraft = { name: '', lat: '', lng: '' };
-    S.spotDraft[k] = el.value;
+    if (!S.spotDraft) S.spotDraft = { label: '', addr: '', lat: '', lng: '' };
+    if (k === 'label' || k === 'addr' || k === 'lat' || k === 'lng') S.spotDraft[k] = el.value;
   }
   function acctRow(a) {
     var on = a.id === S.acctId;
@@ -4243,7 +4296,7 @@
              '">刷新预览</button>');
       h.push('<button class="cxm-btn ghost" data-cx="afacedel" data-id="' + esc(a.id) +
              '">删掉这张</button>');
-    }
+    }
     h.push('</div>');
         h.push('<div class="cxm-ahint">最多存 ' + MAX_FACE + ' 张，点哪张就切到哪张 —— ' +
            '换一张不用重新传，也不会把旧的那张冲掉。</div>');
