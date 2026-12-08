@@ -1,0 +1,14 @@
+{
+  "name": "东油通",
+  "version": "0.6.1",
+  "code": 6010,
+  "api": 1,
+  "size": 1740023,
+  "sha256": "4a4fe41efec5923383d1ccfec86f3b463674072aa83d0a1cb1ca65d422140b98",
+  "apk_cn": "https://maven.cnb.cool/aduyyds/apk/-/packages/app/dongyoutong/0.6.1/dongyoutong-0.6.1.apk",
+  "apk": "https://dsy-star.github.io/NepuPass/dongyoutong-0.6.1.apk",
+  "page": "https://dsy-star.github.io/NepuPass/",
+  "notes": [
+    "修复了一些已知问题"
+  ]
+}
