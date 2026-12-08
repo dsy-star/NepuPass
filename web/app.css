@@ -351,6 +351,12 @@ body::after {
      `overflow-y: auto` 会让 overflow-x 也变成 auto ——
      页面能左右拖动，跟「滑动翻周」打架。 */
   overflow-x: hidden;
+  /* 2026-12-08：hidden 只挡手指，挡不住脚本里的 scrollLeft ——
+     一次 scrollIntoView / focus 就能把整幅横着带走几像素，
+     人看到的是「从别的页跳进账号管理，页面左偏了一点」。
+     clip 不是滚动容器，程序化也滚不动；不认识 clip 的老 WebView
+     （Chrome < 90）会丢掉这一行，退回上一行的 hidden。 */
+  overflow-x: clip;
   padding: 0 16px 12px;
   /* 纵向照常滚，横向交给 JS 做翻周。不写这条的话，
      横向拖动会被浏览器当成「横向滚动容器」，JS 只收到零碎事件。 */

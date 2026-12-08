@@ -34,12 +34,22 @@
  * 功能对齐参考仓库（2026-12-07 用户要求「完全按它的功能清单来」）
  * ---------------------------------------------------------------------
  * 五种签到：签到码 / 位置 / 手势 / 二维码 / 拍照。
- * 外加：人脸（用账号里存的那张照片换 enc）、滑块（图片给用户点，不加模型）、
- * 多账号（含账号列表、每账号独立的设备码与人脸照片）。
+ * 外加：滑块（图片给用户点，不加模型）、多账号（账号列表、每账号独立设备码与照片）。
  *
- * 人脸与滑块的实现口径（和参考仓库不同的两处，写在这里免得以讹传讹）：
- *   · 人脸：照片只存**objectId**，图不落盘；换 enc 时 faceResult 里的
- *     signToken 由 Java 侧算（要 RSA 解 clientId，见 CxSign.faceResult）。
+ * 🔴 人脸识别：**不做**（2026-12-08 决定）。
+ *   实测（_diag/live10.mjs ~ live15.mjs，真账号真活动）：要求人脸的场次，
+ *   check-face-result 对「照片 objectId + faceResult」一律回 CFR007 —— 带上用真
+ *   clientId 解出的 cxcid 和现算的 md5 signToken 也一样；换 activeId=parentid、
+ *   加 courseId+classId、换 UA、换域全都一样。这一场的 preSign 原文只认原生回调
+ *   CLIENT_FACE_RECOGNITION_BLINK 给出的 sessionId / SenseDetectionStatus /
+ *   recogType，页面里 oldObjectId、replacePhoto 命中 0 次 —— 没有「用现成照片」
+ *   的分支。所以这类场次在列表里标「人脸」、按钮只给「回学习通签」，不再让人
+ *   过完滑块才看到「换 enc 失败」。
+ *   `faceEncOf` / `facePairs` 留在文件里是死代码（提交时 carry.face 永远为空，
+ *   facePairs 不推任何参数），留着是为了将来服务端放开时好接。
+ *   账号页那张图现在只服务「拍照签到」。
+ *
+ * 滑块的实现口径（和参考仓库不同的一处，写在这里免得以讹传讹）：
  *   · 滑块：参考仓库用 ONNX 模型识别缺口（assets/captcha.ort）。这里**不搬模型**，
  *     把服务端的拼图直接显示给用户、由用户点一下缺口 —— `textClickArr` 本来就是
  *     点选坐标（不是拖动），人点比模型准，也不用把 20MB 运行时塞进 WebView。
@@ -96,6 +106,11 @@
     FACE_PHOTO: 'https://mobilelearn.chaoxing.com/v2/apis/sign/collectionfilephotoEnc',
     /* 拿 faceResult 换一次性 enc（换完塞进签到参数才算「用了脸」） */
     FACE_ENC: 'https://mobilelearn.chaoxing.com/pptSign/check-face-result',
+    /* 把某张照片登记成「这个账号的脸」。🔴 三条硬条件（2026-12-08 真账号实测）：
+       ① 只能在 passport2-api 域（passport2 网页域同路径 403 —— 两边 JSESSIONID/route
+          不是一套，混用会被 tengine 直接拒）；② 只能 GET；③ **一个 Referer 都不能带**。
+       所以下面调用时 referer 传空串：Java 侧 doReq 只在 referer 非空时才设这个头。 */
+    FACE_ENROLL: 'https://passport2-api.chaoxing.com/api/changefaceid',
     /* 滑块：配置（拿 t）→ 取图 → 交答案（拿 validate） */
     CAP_CONF: 'https://captcha.chaoxing.com/captcha/get/conf',
     CAP_IMG: 'https://captcha.chaoxing.com/captcha/get/verification/image',
@@ -205,6 +220,8 @@
     notes: [],              // [{at, title, msg, kind}] 最近的结果，最多 8 条
     deviceHit: '',          // 撞过「同一设备」的那个 aid（给「换设备码」按钮用）
     faceThumbBusy: {},      // aid → Promise：正在取那张人脸预览
+    /* 已经登记过的（账号, 照片），一次会话只登记一回。 */
+    faceReg: {},
     faceThumbTried: {},     // aid → 1：已经自动试过一次（失败就不再自己重试）
 
     /* 签完之后老师有没有顺手发一条签退（参考实现的 SignOutRedirectTips）。
@@ -860,7 +877,10 @@
            **这门课那一份** `data.ext`，不是活动自己的。接口只在课级给，
            活动级基本是空；以前只读 a.ext，等于每次都把空串发出去。
            活动级有就当补充（个别学校会带）。 */
-        ext: (courseExt != null ? courseExt : a.ext)
+        ext: (courseExt != null ? courseExt : a.ext),
+        /* 这场要不要人脸。本项目不做人脸识别（原因见 stage ⓪ 那段），
+           列表上就得说清楚，别让人点进去、过完滑块才发现。 */
+        needFace: Number(a.openCheckFaceFlag) === 1
       });
     }
     return out;
@@ -1747,6 +1767,26 @@
     });
   }
 
+  /** 「让服务端记住这张脸」。
+   *
+   *  为什么非有这一步：check-face-result 只认服务端记住的那张脸；光把图传到云盘
+   *  拿到 objectId 只是「存了个文件」，没登记的话预校验会一直不给 enc。
+   *  参考实现和另外两个同类项目都是「上传 → 登记 → 换 enc」这个顺序。
+   *
+   *  同一个（账号, 照片）一次会话内只登记一回：这接口是写操作，重复调没有意义。
+   */
+  function regFace(acct, oid) {
+    var key = String((acct && acct.id) || '') + ':' + oid;
+    if (S.faceReg[key]) return Promise.resolve(true);
+    var u = K.FACE_ENROLL + '?objectid=' + encodeURIComponent(oid);
+    /* referer 传空串（不是 K.REF）：带任何 Referer 都被 tengine 回 403。 */
+    return http('GET', u, '', '').then(function (r) {
+      var j = json(r);
+      if (j && Number(j.result) === 1) { S.faceReg[key] = 1; return true; }
+      throw mk('人脸登记没成功（' + (mdText(r) || '空响应') + '）', 'face');
+    });
+  }
+
   /** 拿 objectId 换一次性 enc（签到参数里的 faceEnc / faceCode）。 */
   function faceEncOf(act, acct, who) {
     var oid = acct && acct.faceObjectId;
@@ -1759,7 +1799,9 @@
     var u = K.FACE_ENC + '?DB_STRATEGY=PRIMARY_KEY&STRATEGY_PARA=activeId'
           + '&activeId=' + encodeURIComponent(act.id)
           + '&faceResult=' + encodeURIComponent(fr);
-    return http('GET', u, '', preSignUrlOf(act, who)).then(function (r) {
+    return regFace(acct, oid).then(function () {
+      return http('GET', u, '', preSignUrlOf(act, who));
+    }).then(function (r) {
       var j = json(r);
       var enc = j && j.enc;
       if (!enc) {
@@ -1767,8 +1809,18 @@
            特别是 CFR007，参考源码没有它的解释表。 */
         var detail = trim(j && (j.msg || j.message));
         var serverCode = trim(j && j.code);
+        /* CFR007 的真相（2026-12-08 在真·进行中的活动 id=3000187894894 上逐项排除过）：
+           不是「没登记」、不是 Referer、不是活动结束、也不是字段缺 —— 服务端要的是
+           **学习通客户端活体会话**：preSign 页里 faceResult 的 9 个字段中，
+           sessionId / SenseDetectionStatus / recogType / cxcid / signToken 全部来自
+           原生 SDK 的 CLIENT_FACE_RECOGNITION_BLINK 回调，网页侧造不出来。
+           伪造一份（哪怕是 9 个字段全给）仍然回 CFR007；拿这个码直接去提交签到，
+           服务端回 [face]人脸采集失败。⇒ 这一场只能真人在学习通里拍。 */
+        var hint = (serverCode === 'CFR007')
+          ? '。这一场要真人在学习通里过活体（拍脸），网页端拿不到人脸凭据'
+          : '';
         var err = mk('人脸预校验未返回 enc' +
-          (serverCode ? '（服务端码：' + serverCode + '）' : '') +
+          (serverCode ? '（服务端码：' + serverCode + '）' : '') + hint +
           (detail ? '：' + detail : '') +
           '；原始响应：' + (mdText(r) || '空响应'), 'face');
         err.phase = 'face-precheck';
@@ -2204,23 +2256,24 @@
     carry = carry || {};
     var acct = curAcct();
 
-    /* ⓪ 人脸：账号里没有照片就**挡在滑块之前**。
+    /* ⓪ 人脸：本项目不做人脸识别。
      *
-     *   顺序在这里是有意义的。以前是「先拉滑块、点完再说人脸」，而
-     *   faceEncOf 在 acct.faceObjectId 为空时同步 throw —— 用户点完滑块
-     *   才被告知「这个账号还没设人脸照片」，白点一次（那个 token 也作废了，
-     *   得重新拉图）。先说清楚再动手，是这里唯一正确的顺序。
-     *
-     *   只做静态判断（有没有照片），不联网：真取 enc 需要 cookie 罐子里的
-     *   会话，而且要在滑块过了之后才值得花那一次请求。
+     *   实测依据（_diag/live10.mjs ~ live15.mjs，真账号真活动）：
+     *     · check-face-result 对「照片 objectId + 4 字段 faceResult」一律
+     *       回 {"status":0,"code":"CFR007"}；
+     *     · 带上用真 clientId 解出的 cxcid 和现算的 md5 signToken，一样 CFR007；
+     *     · 换 activeId=parentid / 加 courseId+classId / 换 UA / 换域，全都 CFR007；
+     *     · 这一场的 preSign 原文只认原生回调 CLIENT_FACE_RECOGNITION_BLINK 给的
+     *       sessionId / SenseDetectionStatus / recogType，页面里 oldObjectId、
+     *       replacePhoto 命中 0 次 —— 没有「用现成照片」的分支。
+     *   也就是说这条路不是「参数没拼对」，是这条路本身走不通（CFR007 只在
+     *   服务端有真活体会话时才放行）。与其让人过完滑块再看到「换 enc 失败」，
+     *   不如在门口就说清楚：回学习通签。
      */
-    if (Number(info.openCheckFaceFlag) === 1 && !carry.face &&
-        (!acct || !acct.faceObjectId)) {
-      S.busy = false;
-      S.wait = { aid: act.id, kind: 'face' };
-      S.scanMsg = '';
-      paint();
-      return { wait: 'face' };
+    if (Number(info.openCheckFaceFlag) === 1) {
+      var fe = mk('这场要人脸识别 —— 本项目不做人脸，回学习通签吧', 'faceoff');
+      fe.needFace = true;
+      throw fe;
     }
 
     /* ① 滑块 */
@@ -2232,13 +2285,7 @@
       return startCaptcha(act, who).then(function () { return { wait: 'captcha' }; });
     }
 
-    /* ② 人脸 */
-    var p = Promise.resolve();
-    if (Number(info.openCheckFaceFlag) === 1 && !carry.face) {
-      p = faceEncOf(act, acct, who).then(function (f) { carry.face = f; });
-    }
-
-    return p.then(function () {
+    return Promise.resolve().then(function () {
       /* ③ 拍照。参考实现里 otherId="0" 有**两种签法**（PhotoSignScreen 那个
          开关）：`signByImage(objectId)` 带图、`signByClick()` 不带图直接签。
          对应到这儿：carry.click 为真就走「点击签到」，否则才等人选图。
@@ -3138,7 +3185,9 @@
     if (act.signed === true) {
       h.push('<span class="cxm-chip ok">已签</span>');
     }
-    h.push('<span class="cxm-chip' + (act.kind === 'photo' ? ' warn' : '') + '">' + esc(act.kindName) + '</span>');
+    /* 要人脸的场次单独标一颗 chip：本项目不做人脸，这颗就是「别点」的信号。 */
+    h.push('<span class="cxm-chip' + ((act.kind === 'photo' || act.needFace) ? ' warn' : '') + '">' +
+           esc(act.needFace ? '人脸' : act.kindName) + '</span>');
     h.push('</div>');
 
     if (!open) { h.push('</div>'); return h.join(''); }
@@ -3191,6 +3240,11 @@
     } else if (act.signed === true) {
       /* 签过了也不给签：服务端会回「您已签到过了」，那不是成功，看着像失败。 */
       h.push('<button class="cxm-btn" data-cx="app">已签到 · 回学习通看看</button>');
+    } else if (act.needFace) {
+      /* 本项目不做人脸识别。这场的人在 WebView 里拿不到活体会话——实测
+         check-face-result 对「照片 + 真签名」也一律回 CFR007，点了只会白费
+         三次请求，所以直接把人送回学习通。 */
+      h.push('<button class="cxm-btn" data-cx="app">人脸 · 回学习通签</button>');
     } else if (act.kind === 'other') {
       /* 未知类型（签到码以外的自定义活动）：不猜，直接送人回学习通。
          一颗永远失败的按钮比没有按钮更伤人 —— 会让人以为是网络问题。 */
@@ -4256,7 +4310,9 @@
     }
 
     h.push('<div class="cxm-sep"></div>');
-    h.push('<div class="cxm-kv"><i>人脸照片</i><span>' + faceSummary(a) + '</span></div>');
+    /* 这张图现在只给「拍照签到」用 —— 人脸识别这条本项目不做了，别再叫它人脸照片，
+       否则用户会以为设好就能过人脸场次。 */
+    h.push('<div class="cxm-kv"><i>照片</i><span>' + faceSummary(a) + '</span></div>');
     /* 一排备选小图：点哪张就切到哪张（不用重新上传）。 */
     var fList = faceImagesOf(a);
     if (fList.length) {
@@ -4299,7 +4355,8 @@
     }
     h.push('</div>');
         h.push('<div class="cxm-ahint">最多存 ' + MAX_FACE + ' 张，点哪张就切到哪张 —— ' +
-           '换一张不用重新传，也不会把旧的那张冲掉。</div>');
+           '换一张不用重新传，也不会把旧的那张冲掉。这张只给「拍照签到」用：' +
+           '要人脸识别的场次本项目签不了（回学习通签）。</div>');
 
     h.push('<div class="cxm-sep"></div>');
     h.push('<div class="cxm-btns">');
@@ -4530,10 +4587,14 @@
       withAcct(a, function () { return fetchProfileFace(); }).then(function (oid) {
         faceAdd(a, oid);
         accountsSave();
-        S.loginBusy = false;
-        S.pgMsg = '取到了，已经切成这一张（' + oid + '）';
-        renderAcct();
         loadFaceThumb(a, oid).catch(function () { /* 占位会留在小图上 */ });
+        /* 传完只是「云盘里有了这张图」；要让服务端认这张脸，还得登记一次
+           （不登记的话 check-face-result 会一直不给 enc）。 */
+        regFace(a, oid).then(function () {
+          S.pgMsg = '取到了，已经切成这一张' + '，也登记好了（' + oid + '）';
+        }, function (e) {
+          S.pgMsg = '取到了，已经切成这一张' + '（' + oid + '），但登记没成功：' + msgOf(e);
+        }).then(function () { S.loginBusy = false; renderAcct(); });
       }).catch(function (e) {
         S.loginBusy = false;
         S.pgMsg = msgOf(e);
@@ -4554,10 +4615,14 @@
         if (!oid) { S.loginBusy = false; S.pgMsg = ''; renderAcct(); return; }
         faceAdd(a, oid);
         accountsSave();
-        S.loginBusy = false;
-        S.pgMsg = '换好了，已经切成这一张（' + oid + '）';
-        renderAcct();
         loadFaceThumb(a, oid).catch(function () { /* 占位会留在小图上 */ });
+        /* 传完只是「云盘里有了这张图」；要让服务端认这张脸，还得登记一次
+           （不登记的话 check-face-result 会一直不给 enc）。 */
+        regFace(a, oid).then(function () {
+          S.pgMsg = '换好了，已经切成这一张' + '，也登记好了（' + oid + '）';
+        }, function (e) {
+          S.pgMsg = '换好了，已经切成这一张' + '（' + oid + '），但登记没成功：' + msgOf(e);
+        }).then(function () { S.loginBusy = false; renderAcct(); });
       }).catch(function (e) {
         S.loginBusy = false;
         S.pgMsg = msgOf(e);

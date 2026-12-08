@@ -140,7 +140,7 @@ const APP_CODE = 6010;
  *    'beta' 的包不许当正式清单发（code 撞号），'stable' 的包不许进测试清单
  *    （同一版号下分不清谁是谁）。
  * 🔴 这个文件在公开仓库里，改完直接提交 —— 它不是密钥，别学 BETA_KEY 那套。 */
-const APP_CHANNEL = 'beta';
+const APP_CHANNEL = 'stable';
 
 /* 测试版序号（2026-11-07 起）：同一版号下的 v1 / v2 / v3…，正式版永远是 0。
  *
@@ -149,7 +149,7 @@ const APP_CHANNEL = 'beta';
  * 光看版号分不出手上装的是第几版，而这个数在「我的 → 版本」里是唯一能对上的线索。
  *
  * 🔴 只有 APP_CHANNEL === 'beta' 时才起作用；正式版留 0。 */
-const APP_BETA_SEQ = 2;
+const APP_BETA_SEQ = 0;
 
 /* 是不是一个测试版包。**只认 APP_CHANNEL** —— 别用「SEQ > 0」来判断：
  * 正式包里 SEQ 忘了归零是很常见的疏忽（它不影响任何东西，所以也没人会发现），
@@ -2357,6 +2357,78 @@ function pgZeroScroll() {
     const sc = pg.querySelector('.scroll');
     if (sc && sc.scrollLeft) sc.scrollLeft = 0;
   }
+}
+
+/** 上面这三个容器**任何时刻**被横着挪了都立刻按回去（2026-12-08）。
+ *
+ *  为什么光在动作末尾调一次 `pgZeroScroll()` 不够：`scrollIntoView()` 和
+ *  `focus()` 引起的滚动是**异步**的 —— 浏览器先排一次，等布局、等键盘
+ *  弹起（约 300ms）再补一次。同步归零只能按掉第一次，第二次照样把整页
+ *  带走。用户看到的就是「从教务/慧生活/趣智/胖乖点登录，跳到账号管理页
+ *  之后整页左偏几个像素」。
+ *  🔴 只认 #app / .page / .scroll 这三类：`.feat-bar`、课表轨道这些容器
+ *  本来就该横向滚，一刀切会把它们锁死。 */
+function pgZeroScrollGuard() {
+  const fix = (el) => {
+    if (!el || typeof el.scrollLeft !== 'number' || !el.scrollLeft) return;
+    if (el.id === 'app') { el.scrollLeft = 0; return; }
+    if (!el.classList) return;
+    if (el.classList.contains('page') || el.classList.contains('scroll')) el.scrollLeft = 0;
+  };
+  // 元素的 scroll 事件不冒泡，但**捕获**收得到 —— 第三个参数必须是 true。
+  document.addEventListener('scroll', (e) => fix(e.target), true);
+}
+pgZeroScrollGuard();
+
+/** 现在按一次，再把异步那几次（布局 / 键盘）压下去。 */
+function pgZeroScrollSoon() {
+  pgZeroScroll();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(pgZeroScroll);
+  setTimeout(pgZeroScroll, 120);
+  setTimeout(pgZeroScroll, 420);
+}
+
+/** 找 `box` 所在的那个「竖向可滚」的祖先（账号页里就是 `.scroll`）。 */
+function pgScrollHost(box) {
+  let el = box && box.parentElement;
+  while (el && el !== document.body && el !== document.documentElement) {
+    let oy = '';
+    try { oy = getComputedStyle(el).overflowY || ''; } catch (e) { oy = ''; }
+    if (/auto|scroll|overlay/.test(oy) && el.scrollHeight > el.clientHeight + 1) return el;
+    el = el.parentElement;
+  }
+  return null;
+}
+
+/** 把 `box` 滚到它所在滚动容器的顶上 —— **只动竖向**。
+ *
+ *  🔴 不能用 `box.scrollIntoView()`：它顺手还会决定横向位置，而
+ *  `.pagehead::before` 那三团光让 `#app` 的 scrollWidth 永远比 clientWidth
+ *  宽 24px，于是每展开一次表单，整页就被横着带走一点（2026-12-04 记过一次，
+ *  当时只在末尾按 scrollLeft，异步那一次没接住）。这里只算 `top`，
+ *  一个 left 都不提。 */
+function pgScrollBoxTop(box) {
+  const host = pgScrollHost(box);
+  if (!host) return;
+  let top = 0;
+  try {
+    top = box.getBoundingClientRect().top - host.getBoundingClientRect().top + host.scrollTop - 8;
+  } catch (e) { return; }
+  const max = Math.max(0, host.scrollHeight - host.clientHeight);
+  top = Math.max(0, Math.min(max, top));
+  try { host.scrollTo({ top: top, behavior: 'smooth' }); } catch (e) { host.scrollTop = top; }
+  pgZeroScrollSoon();
+}
+
+/** 聚焦，但别让它顺带把页面横着滚一下。
+ *  老 WebView 不认 `preventScroll`（Chrome < 64）—— 抛错或干脆忽略，
+ *  两种都由后面的 `pgZeroScrollSoon()` 收尾。 */
+function pgFocusQuiet(el) {
+  if (!el || typeof el.focus !== 'function') return;
+  let ok = false;
+  try { el.focus({ preventScroll: true }); ok = true; } catch (e) { ok = false; }
+  if (!ok) { try { el.focus(); } catch (e2) { /* 没焦点也算，别炸 */ } }
+  pgZeroScrollSoon();
 }
 
 /* ==================================================================
@@ -12516,11 +12588,8 @@ function nepuReveal(withForm) {
   if (withForm) nepuLoginOpen = true;
   paintNepuCard();
   const card = $('nepuCard');
-  if (card && card.scrollIntoView) {
-    try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) { card.scrollIntoView(); }
-  }
-  // 见 wtOpenLogin 里那段：这一滚会顺手带走 #app 的横向位置（2026-12-04）
-  pgZeroScroll();
+  // 见 wtOpenLogin 里那段：只滚竖向，横向交给 pgZeroScroll 的守卫。
+  pgScrollBoxTop(card);
 }
 
 /** 收起登录表，但留着卡（登录成功后就该看「同步学期 + 同步」）。 */
@@ -18279,7 +18348,7 @@ async function wtSendSms() {
     }
     wtTip('短信已发送，请查看手机', false);
     wtCountdown(60);
-    $('wtSms').focus();
+    pgFocusQuiet($('wtSms'));
   } catch (e) {
     wtTip('发短信失败：' + e.message, true);
   } finally {
@@ -18328,15 +18397,10 @@ function wtOpenLogin(kind) {
   $('wtLoginWhy').textContent = WT.loginKind === 'device'
     ? '管接水、余额和设备。短信验证码登录。'
     : '积分是另一个账号，也得单独登一次。';
-  // 表单在页面上方，滚上去让人看见它出来了
-  if (box && box.scrollIntoView) box.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  // 🔴 这一滚还会顺手动 `#app` 的横向位置（2026-12-04）。
-  //    `.pagehead::before` 那三团光左右各溢 24px，`#app` 的 scrollWidth 就是
-  //    417 / 393；`scrollIntoView()` 会把整幅往左带 24px，之后没人归零 ——
-  //    账号管理整页左移、右边被切，用户看到的是「页面拉伸」。
-  //    根上已经用 `#app { overflow-x: clip }` 堵了（见 app.css），这里再按一次，
-  //    是给不认识 clip 的老 WebView（Chrome < 90）留的兜底。
-  pgZeroScroll();
+  // 表单在页面上方，滚上去让人看见它出来了。
+  // 🔴 只滚竖向（pgScrollBoxTop），`scrollIntoView()` 会顺手把 `#app` 的
+  //    横向位置也改掉 —— 那正是「跳进账号管理页整页左偏」的病根。
+  pgScrollBoxTop(box);
   wtNewCaptcha();
 }
 
@@ -18405,12 +18469,9 @@ function qzOpenLogin() {
   const t = $('qzLoginTitle');
   if (t) t.textContent = '登录趣智校园';
   qzLoginTip('', false);
-  if (box.scrollIntoView) {
-    try { box.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) {}
-  }
-  // 见 wtOpenLogin 里那段：这一滚会顺手带走 #app 的横向位置（2026-12-04）
-  pgZeroScroll();
-  if ($('qzSms')) $('qzSms').focus();
+  // 见 wtOpenLogin 里那段：只滚竖向，横向交给 pgZeroScroll 的守卫。
+  pgScrollBoxTop(box);
+  pgFocusQuiet($('qzSms'));
 }
 
 function qzCancelLogin() {
@@ -20219,18 +20280,63 @@ function washPaintGoods() {
   }
 }
 
-/** 时间档位只使用服务端价目表，不用单价外推优惠后的价格。 */
+/** 时间档位只使用服务端价目表，不用单价外推优惠后的价格。
+ *
+ *  🔴 2026-12-08 两处收口，用户原话：「多了一些原设备没有的档位」：
+ *  ① 同一个 count 在表里出现两次（后台改价留下的残行），只留最便宜的一行 ——
+ *     否则界面上会并排出现两个「3 分钟」，一个 0.5 元一个 0.8 元。
+ *  ② `extAttr.amount.min/max` 是设备自己声明的份数范围，表里落在范围外的
+ *     行就是设备不支持的档位，砍掉。但只有**至少两行还在范围内**时才砍：
+ *     一行都不在，说明我们对 min/max 的理解是错的（拿单位当份数、或者
+ *     这台机器的价目表压根不是按份数排的），这时候硬砍会把机器砍空。 */
 function washDurationOptions(k) {
-  return ((k && k.priceTable) || []).filter((x) =>
+  const raw = ((k && k.priceTable) || []).filter((x) =>
     Number.isFinite(x.count) && x.count > 0 && Number.isFinite(x.price) && x.price >= 0);
+  if (!raw.length) return [];
+  const lo = Number(k && k.countMin);
+  const hi = Number(k && k.countMax);
+  let list = raw;
+  if (lo > 0 && hi >= lo) {
+    const inRange = raw.filter((x) => x.count >= lo && x.count <= hi);
+    if (inRange.length >= 2 && inRange.length < raw.length) list = inRange;
+  }
+  const byCount = {};
+  list.forEach((x) => {
+    const prev = byCount[x.count];
+    if (!prev || x.price < prev.price) byCount[x.count] = x;
+  });
+  return Object.keys(byCount).map((c) => byCount[c]).sort((a, b) => a.count - b.count);
+}
+
+/** 一档有多少分钟（只用来显示，不参与计价）。
+ *
+ *  🔴 单位语义（2026-12-08）：官方 H5 的滑杆把 `unit` 当「每份多少秒」
+ *  （`h = unit/60`，分钟 = 份数 × h）。但真机回过的 `unit` 有 1 和 3 这种值，
+ *  按秒算 3 份就是 0.05 分钟 —— 正是用户看到的「0.05 分钟 0.5 元」。
+ *  离线没法确认真机到底是「1 秒/份」还是「1 分钟/份」，所以不赌单一语义，
+ *  按「能算出人话的优先」依次试：
+ *    ① n × unit / 60   —— 标准秒语义（unit=60/180）
+ *    ② n × unit        —— unit 其实是「每份几分钟」
+ *    ③ n               —— 价目表的份数本身就是分钟数
+ *  三条都不到 1 分钟的，才认了这台机器的时长看不出来。 */
+function washDurationMinutes(k, n) {
+  const count = Number(n);
+  if (!(count > 0)) return 0;
+  const unit = Number(k && (k.unitSeconds != null ? k.unitSeconds : k.unit));
+  const hasUnit = Number.isFinite(unit) && unit > 0;
+  if (hasUnit) {
+    const m1 = count * unit / 60;
+    if (m1 >= 1) return m1;      // ① 每份 unit 秒
+    const m2 = count * unit;
+    if (m2 >= 1) return m2;      // ② 每份 unit 分钟
+  }
+  if (count >= 1) return count;  // ③ 份数即分钟
+  return 0;
 }
 function washDurationLabel(k, n) {
-  const seconds = Number(k && (k.unitSeconds || k.unit));
-  if (seconds > 0 && Number.isFinite(seconds)) {
-    const minutes = Math.round(n * seconds / 60 * 100) / 100;
-    return minutes + ' 分钟';
-  }
-  return '时长档位 ' + n;
+  const m = washDurationMinutes(k, n);
+  if (!(m > 0)) return '时长档位 ' + n;
+  return (Math.round(m * 100) / 100) + ' 分钟';
 }
 function washPaintNum() {
   const box = $('washNumBox');
@@ -21045,12 +21151,9 @@ function washOpenLogin() {
   const ph = $('washPhone');
   if (ph && !ph.value.trim()) ph.value = store.get(KEY.washPhone, '') || '';
   washLoginTip('', false);
-  if (box.scrollIntoView) {
-    try { box.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) {}
-  }
-  // 见 wtOpenLogin 里那段：这一滚会顺手带走 #app 的横向位置（2026-12-04）
-  pgZeroScroll();
-  if ($('washSms')) $('washSms').focus();
+  // 见 wtOpenLogin 里那段：只滚竖向，横向交给 pgZeroScroll 的守卫。
+  pgScrollBoxTop(box);
+  pgFocusQuiet($('washSms'));
 }
 
 function washCancelLogin() {
@@ -21095,7 +21198,7 @@ async function washSendSms() {
     if (!r || !r.ok) { washLoginTip((r && r.error) || '没发出去', true); if (btn) btn.disabled = false; return; }
     store.set(KEY.washPhone, phone);
     washCountdown(60);
-    if ($('washSms')) $('washSms').focus();
+    pgFocusQuiet($('washSms'));
   } catch (e) {
     washLoginTip('发不出去：' + ((e && e.message) || e), true);
     if (btn) btn.disabled = false;
@@ -21419,7 +21522,7 @@ async function qzSendSms() {
     store.set(KEY.qzPhone, phone);
     qzLoginTip('短信已发送，看看手机', false);
     qzCountdown(60);
-    if ($('qzSms')) $('qzSms').focus();
+    pgFocusQuiet($('qzSms'));
   } catch (e) {
     qzLoginTip('发短信失败：' + (e && e.message ? e.message : e), true);
   } finally {
